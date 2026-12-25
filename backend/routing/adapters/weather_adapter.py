@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 NWS_POINTS_URL = "https://api.weather.gov/points"
-USER_AGENT = "SpotterWeatherTruckRouting/1.0 (https://github.com/maneshdev-cloud/spotter-weather-truck-routing)"
+USER_AGENT = "SpotterWeatherTruckRouting/1.0 (https://spotter-weather-truck-routing-xi.vercel.app; ops@spotter-routing.dev)"
 NWS_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/geo+json, application/json"}
 BATCH_SIZE = 90
 OPEN_METEO_COOLDOWN_KEY = "om:rate_limited"
@@ -261,7 +261,7 @@ def _fetch_single_nws_point(client: httpx.Client, lat: float, lon: float, foreca
     pt_key = f"nws_pt:{lat:.2f}:{lon:.2f}"
     grid_url = cache.get(pt_key)
     if not grid_url:
-        for att in range(2):
+        for att in range(3):
             resp = client.get(f"{NWS_POINTS_URL}/{lat:.3f},{lon:.3f}")
             if resp.status_code == 200:
                 grid_url = resp.json().get("properties", {}).get("forecastGridData")
@@ -269,10 +269,12 @@ def _fetch_single_nws_point(client: httpx.Client, lat: float, lon: float, foreca
                     cache.set(pt_key, grid_url, timeout=86400)
                 break
             if resp.status_code in (400, 404):
+                logger.warning("NWS /points HTTP %s at (%s,%s)", resp.status_code, lat, lon)
                 return None
-            if resp.status_code in (429, 500, 502, 503, 504) and att == 0:
-                time.sleep(0.35)
+            if resp.status_code in (429, 500, 502, 503, 504) and att < 2:
+                time.sleep(0.6 * (att + 1))
                 continue
+            logger.warning("NWS /points failed HTTP %s at (%s,%s): %s", resp.status_code, lat, lon, resp.text[:140])
             return None
     if not grid_url:
         return None
@@ -282,15 +284,16 @@ def _fetch_single_nws_point(client: httpx.Client, lat: float, lon: float, foreca
     if cached is not None:
         return cached
 
-    for att in range(2):
+    for att in range(3):
         gresp = client.get(grid_url)
         if gresp.status_code == 200:
             parsed = _parse_nws_grid_properties(gresp.json().get("properties", {}), forecast_days=forecast_days)
             cache.set(grid_cache_key, parsed, timeout=900)
             return parsed
-        if gresp.status_code in (429, 500, 502, 503, 504) and att == 0:
-            time.sleep(0.4)
+        if gresp.status_code in (429, 500, 502, 503, 504) and att < 2:
+            time.sleep(0.7 * (att + 1))
             continue
+        logger.warning("NWS /gridpoints failed HTTP %s at %s: %s", gresp.status_code, grid_url, gresp.text[:140])
         return None
     return None
 
@@ -330,14 +333,17 @@ def _fetch_nws_worker_slice(
 ) -> dict[tuple[float, float], dict]:
     """Each worker owns its own httpx.Client (thread-safe HTTP keep-alive, zero shared pool race)."""
     local_results: dict[tuple[float, float], dict] = {}
-    with httpx.Client(timeout=15.0, headers=NWS_HEADERS) as client:
-        for ak in anchors_slice:
+    with httpx.Client(timeout=15.0, headers=NWS_HEADERS, follow_redirects=True) as client:
+        for idx, ak in enumerate(anchors_slice):
             try:
                 fc = _fetch_single_nws_point(client, ak[0], ak[1], forecast_days)
-            except Exception:
+            except Exception as exc:
+                logger.warning("NWS worker exception at %s: %s", ak, exc)
                 fc = None
             if fc is not None:
                 local_results[ak] = fc
+            if idx + 1 < len(anchors_slice):
+                time.sleep(0.12)
     return local_results
 
 
@@ -346,13 +352,13 @@ def _fetch_nws_forecasts(
 ) -> dict[tuple[float, float], dict]:
     """
     Fallback weather provider using official US NOAA National Weather Service (`api.weather.gov`).
-    Uses spatial anchor clustering + per-thread HTTP clients so long routes run fast without rate limits.
+    Uses spatial anchor clustering + polite per-thread HTTP clients so long routes avoid CDN bursts.
     """
-    anchors, anchor_groups = _nws_cluster_anchors(target_keys, step_deg, max_anchors=40)
+    anchors, anchor_groups = _nws_cluster_anchors(target_keys, step_deg, max_anchors=20)
     results_map: dict[tuple[float, float], dict] = {}
     anchor_forecasts: dict[tuple[float, float], dict] = {}
 
-    num_workers = min(5, max(1, len(anchors)))
+    num_workers = min(2, max(1, len(anchors)))
     slices = [anchors[i::num_workers] for i in range(num_workers) if anchors[i::num_workers]]
 
     with ThreadPoolExecutor(max_workers=num_workers) as pool:
