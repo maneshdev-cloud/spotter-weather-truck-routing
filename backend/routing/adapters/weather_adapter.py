@@ -295,39 +295,69 @@ def _fetch_single_nws_point(client: httpx.Client, lat: float, lon: float, foreca
     return None
 
 
+def _nws_cluster_anchors(
+    target_keys: list[tuple[float, float]], step_deg: float, max_anchors: int = 40
+) -> tuple[list[tuple[float, float]], dict[tuple[float, float], list[tuple[float, float]]]]:
+    """Cluster corridor coordinates cleanly so NWS fallback stays <= max_anchors even coast-to-coast."""
+    radius = step_deg if len(target_keys) <= 30 else max(step_deg, 0.55)
+    anchors: list[tuple[float, float]] = []
+    groups: dict[tuple[float, float], list[tuple[float, float]]] = {}
+    for _ in range(7):
+        anchors = []
+        groups = {}
+        r2 = radius * radius
+        for pt in target_keys:
+            chosen = None
+            best_d2 = r2
+            for ak in anchors:
+                d2 = (pt[0] - ak[0]) ** 2 + (pt[1] - ak[1]) ** 2
+                if d2 <= best_d2:
+                    best_d2 = d2
+                    chosen = ak
+            if chosen is None:
+                anchors.append(pt)
+                groups[pt] = [pt]
+            else:
+                groups[chosen].append(pt)
+        if len(anchors) <= max_anchors:
+            break
+        radius *= 1.3
+    return anchors, groups
+
+
+def _fetch_nws_worker_slice(
+    anchors_slice: list[tuple[float, float]], forecast_days: int
+) -> dict[tuple[float, float], dict]:
+    """Each worker owns its own httpx.Client (thread-safe HTTP keep-alive, zero shared pool race)."""
+    local_results: dict[tuple[float, float], dict] = {}
+    with httpx.Client(timeout=15.0, headers=NWS_HEADERS) as client:
+        for ak in anchors_slice:
+            try:
+                fc = _fetch_single_nws_point(client, ak[0], ak[1], forecast_days)
+            except Exception:
+                fc = None
+            if fc is not None:
+                local_results[ak] = fc
+    return local_results
+
+
 def _fetch_nws_forecasts(
     target_keys: list[tuple[float, float]], forecast_days: int = 4, step_deg: float = 0.1
 ) -> dict[tuple[float, float], dict]:
     """
     Fallback weather provider using official US NOAA National Weather Service (`api.weather.gov`).
-    Uses synoptic anchor batching so long cross-country routes finish quickly without rate limits.
+    Uses spatial anchor clustering + per-thread HTTP clients so long routes run fast without rate limits.
     """
-    if len(target_keys) <= 35:
-        anchor_step = step_deg
-    elif len(target_keys) <= 90:
-        anchor_step = max(step_deg, 0.35)
-    else:
-        anchor_step = max(step_deg, 0.6)
-
-    anchor_groups: dict[tuple[float, float], list[tuple[float, float]]] = {}
-    for k in target_keys:
-        ak = weather_grid_key(k[0], k[1], anchor_step)
-        anchor_groups.setdefault(ak, []).append(k)
-
-    anchors = list(anchor_groups.keys())
+    anchors, anchor_groups = _nws_cluster_anchors(target_keys, step_deg, max_anchors=40)
     results_map: dict[tuple[float, float], dict] = {}
     anchor_forecasts: dict[tuple[float, float], dict] = {}
 
-    with httpx.Client(timeout=15.0, headers=NWS_HEADERS) as client:
-        with ThreadPoolExecutor(max_workers=10) as pool:
-            futs = {ak: pool.submit(_fetch_single_nws_point, client, ak[0], ak[1], forecast_days) for ak in anchors}
-            for ak, fut in futs.items():
-                try:
-                    fc = fut.result()
-                except Exception:
-                    fc = None
-                if fc is not None:
-                    anchor_forecasts[ak] = fc
+    num_workers = min(5, max(1, len(anchors)))
+    slices = [anchors[i::num_workers] for i in range(num_workers) if anchors[i::num_workers]]
+
+    with ThreadPoolExecutor(max_workers=num_workers) as pool:
+        for worker_map in pool.map(lambda sl: _fetch_nws_worker_slice(sl, forecast_days), slices):
+            anchor_forecasts.update(worker_map)
 
     if not anchor_forecasts:
         raise WeatherError("Open-Meteo and NOAA NWS weather services both failed.")
@@ -504,9 +534,12 @@ def build_corridor_heatmap(
 
     missing = [pt for pt in corridor_pts if pt not in forecast_map]
     if missing:
-        forecast_map.update(
-            fetch_forecasts_for_points(missing, forecast_days=forecast_days, step_deg=step_deg)
-        )
+        try:
+            forecast_map.update(
+                fetch_forecasts_for_points(missing, forecast_days=forecast_days, step_deg=step_deg)
+            )
+        except WeatherError:
+            pass
 
     valid_pts = [pt for pt in corridor_pts if pt in forecast_map]
     level_weights = {0: 0.08, 1: 0.35, 2: 0.62, 3: 0.85, 4: 1.0}
