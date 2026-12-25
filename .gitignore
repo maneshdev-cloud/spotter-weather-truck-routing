@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+db.sqlite3
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+.env
+.env.local
+
+# OS / Editors / Local
+.DS_Store
+.qodo/

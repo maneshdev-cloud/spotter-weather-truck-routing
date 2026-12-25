@@ -1,0 +1,434 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  BookOpen,
+  ListChecks,
+  Loader2,
+  Map as MapIcon,
+  Navigation,
+  Truck,
+} from 'lucide-react';
+import { analyzeRoutes, pingHealth } from './api';
+import { HeatmapSlider } from './components/HeatmapSlider';
+import { LocationInput } from './components/LocationInput';
+import { MapView } from './components/MapView';
+import { RouteComparison } from './components/RouteComparison';
+import type { AnalyzeResponse, Checkpoint } from './types';
+import { toLocalDateTimeInputValue } from './utils';
+
+const PRESETS = [
+  {
+    label: 'Sacramento → Reno (Mountain Snow)',
+    origin: 'Sacramento, CA',
+    originLat: 38.5816,
+    originLon: -121.4944,
+    destination: 'Reno, NV',
+    destLat: 39.5296,
+    destLon: -119.8138,
+    load: 36000,
+  },
+  {
+    label: 'Chicago → Dallas (Long Freight)',
+    origin: 'Chicago, IL',
+    originLat: 41.8781,
+    originLon: -87.6298,
+    destination: 'Dallas, TX',
+    destLat: 32.7767,
+    destLon: -96.797,
+    load: 42000,
+  },
+  {
+    label: 'Denver → Kansas City (Plains)',
+    origin: 'Denver, CO',
+    originLat: 39.7392,
+    originLon: -104.9903,
+    destination: 'Kansas City, MO',
+    destLat: 39.0997,
+    destLon: -94.5786,
+    load: 35000,
+  },
+];
+
+export function App() {
+  const [originText, setOriginText] = useState('Sacramento, CA');
+  const [originCoords, setOriginCoords] = useState<{ lat: number; lon: number } | null>({
+    lat: 38.5816,
+    lon: -121.4944,
+  });
+  const [destText, setDestText] = useState('Reno, NV');
+  const [destCoords, setDestCoords] = useState<{ lat: number; lon: number } | null>({
+    lat: 39.5296,
+    lon: -119.8138,
+  });
+
+  const [departureLocal, setDepartureLocal] = useState(() =>
+    toLocalDateTimeInputValue(new Date())
+  );
+  const [loadWeight, setLoadWeight] = useState<string>('36000');
+  const [spacing, setSpacing] = useState<10 | 25 | 50>(25);
+
+  const [backendWaking, setBackendWaking] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
+  const [selectedRouteId, setSelectedRouteId] = useState<string>('');
+  const [focusedCheckpoint, setFocusedCheckpoint] = useState<Checkpoint | null>(null);
+  const [showRulesModal, setShowRulesModal] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'routes' | 'map'>('routes');
+
+  // Map & 0-48h forecast slider controls
+  const [sliderHour, setSliderHour] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [showHeatmap, setShowHeatmap] = useState(true);
+  const [showRoutes, setShowRoutes] = useState(true);
+  const [showCheckpoints, setShowCheckpoints] = useState(true);
+
+  const requestIdRef = useRef(0);
+
+  // Silent wakeup + instant initial live demo load on first open
+  useEffect(() => {
+    let done = false;
+    const timer = window.setTimeout(() => {
+      if (!done) setBackendWaking(true);
+    }, 1500);
+    pingHealth().finally(() => {
+      done = true;
+      window.clearTimeout(timer);
+      setBackendWaking(false);
+    });
+    runAnalysis();
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Playback timer for 0-48h slider
+  useEffect(() => {
+    if (!playing || !analysis) return;
+    const id = window.setInterval(() => {
+      setSliderHour((prev) => (prev >= 48 ? 0 : prev + 1));
+    }, 350);
+    return () => window.clearInterval(id);
+  }, [playing, analysis]);
+
+  async function runAnalysis(overrides?: {
+    origin?: string;
+    originCoords?: { lat: number; lon: number } | null;
+    destination?: string;
+    destCoords?: { lat: number; lon: number } | null;
+    load?: number;
+    depIso?: string;
+  }) {
+    const reqId = ++requestIdRef.current;
+    setError(null);
+    setPlaying(false);
+    setLoading(true);
+    try {
+      const oText = overrides?.origin ?? originText;
+      const dText = overrides?.destination ?? destText;
+      const oCoords = overrides?.originCoords !== undefined ? overrides.originCoords : originCoords;
+      const dCoords = overrides?.destCoords !== undefined ? overrides.destCoords : destCoords;
+      const wVal = overrides?.load ?? Number(loadWeight || 0);
+      const depDate = overrides?.depIso
+        ? new Date(overrides.depIso)
+        : new Date(departureLocal);
+
+      if (Number.isNaN(depDate.getTime())) {
+        throw new Error('Please choose a valid departure date and time.');
+      }
+
+      const data = await analyzeRoutes({
+        origin: oText,
+        destination: dText,
+        origin_lat: oCoords?.lat,
+        origin_lon: oCoords?.lon,
+        dest_lat: dCoords?.lat,
+        dest_lon: dCoords?.lon,
+        departure_time: depDate.toISOString(),
+        load_weight_lb: wVal,
+        spacing_miles: spacing,
+      });
+
+      if (reqId !== requestIdRef.current) return;
+      setAnalysis(data);
+      setSelectedRouteId(data.recommended_route_id || data.routes[0]?.id || '');
+      setFocusedCheckpoint(null);
+      setSliderHour(0);
+    } catch (err) {
+      if (reqId !== requestIdRef.current) return;
+      setError(err instanceof Error ? err.message : 'Unable to analyze routes.');
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }
+
+  function applyQuickOffset(hoursAhead: number) {
+    const target = new Date(Date.now() + hoursAhead * 3600 * 1000);
+    setDepartureLocal(toLocalDateTimeInputValue(target));
+  }
+
+  function handleApplySuggestedDeparture(isoUtc: string) {
+    const dt = new Date(isoUtc);
+    if (Number.isNaN(dt.getTime())) return;
+    setDepartureLocal(toLocalDateTimeInputValue(dt));
+    runAnalysis({ depIso: isoUtc });
+  }
+
+  function handleFocusCheckpoint(cp: Checkpoint, routeId?: string) {
+    if (routeId) setSelectedRouteId(routeId);
+    setFocusedCheckpoint({ ...cp });
+    setMobileTab('map');
+  }
+
+  function handleSwap() {
+    setOriginText(destText);
+    setDestText(originText);
+    setOriginCoords(destCoords);
+    setDestCoords(originCoords);
+  }
+
+  return (
+    <div className="app-shell">
+      {/* Mobile sticky switcher */}
+      <div className="mobile-tabs">
+        <button
+          type="button"
+          className={mobileTab === 'routes' ? 'active' : ''}
+          onClick={() => setMobileTab('routes')}
+        >
+          <ListChecks size={15} /> Plan &amp; Math
+        </button>
+        <button
+          type="button"
+          className={mobileTab === 'map' ? 'active' : ''}
+          onClick={() => setMobileTab('map')}
+        >
+          <MapIcon size={15} /> Map &amp; 48h Heatmap
+        </button>
+      </div>
+
+      <aside className={`sidebar ${mobileTab === 'map' ? 'mobile-hidden' : ''}`}>
+        <header className="brand-header">
+          <div className="brand-title">
+            <Truck size={20} />
+            <div>
+              <h1>Spotter Weather Router</h1>
+              <p>US truck safety &amp; ETA forecast engine</p>
+            </div>
+          </div>
+          <div className="header-actions">
+            {backendWaking && (
+              <div className="waking-pill">Waking backend…</div>
+            )}
+            <button
+              type="button"
+              className="rules-pill-btn"
+              onClick={() => setShowRulesModal((v) => !v)}
+              title="View exact wind/rain/snow/load rules"
+            >
+              <BookOpen size={13} /> Rules
+            </button>
+          </div>
+        </header>
+
+        {showRulesModal && (
+          <div className="rules-drawer">
+            <strong>Exact Risk &amp; Safer-Boundary Rules</strong>
+            <ul>
+              <li><b>Wind:</b> &lt;25 Low · 25–34 Mod · &gt;34–44 High · &gt;44–54 Severe · &gt;54 No Travel</li>
+              <li><b>Rain:</b> &lt;0.10 Low · 0.10–&lt;0.25 Mod · 0.25–&lt;0.50 High · 0.50–1.00 Severe · &gt;1.00 No Travel</li>
+              <li><b>Snow:</b> &lt;0.50 Low · 0.50–&lt;1.0 Mod · 1.0–&lt;2.0 High · 2.0–3.0 Severe · &gt;3.0 No Travel</li>
+              <li><b>Load:</b> High wind + &gt;40,000 lb → Severe · Severe wind + &gt;30,000 lb → No Travel</li>
+              <li><b>Rank order:</b> No Travel mi → Severe mi → High mi → Avg risk → Travel time</li>
+            </ul>
+          </div>
+        )}
+
+        {/* Quick demo corridors */}
+        <div className="preset-bar">
+          <span className="preset-label">One-Click Live US Corridors:</span>
+          <div className="preset-chips">
+            {PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                className="preset-chip"
+                onClick={() => {
+                  setOriginText(p.origin);
+                  setOriginCoords({ lat: p.originLat, lon: p.originLon });
+                  setDestText(p.destination);
+                  setDestCoords({ lat: p.destLat, lon: p.destLon });
+                  setLoadWeight(String(p.load));
+                  runAnalysis({
+                    origin: p.origin,
+                    originCoords: { lat: p.originLat, lon: p.originLon },
+                    destination: p.destination,
+                    destCoords: { lat: p.destLat, lon: p.destLon },
+                    load: p.load,
+                  });
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Route form */}
+        <form
+          className="route-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            runAnalysis();
+          }}
+        >
+          <div className="locations-block">
+            <LocationInput
+              label="Origin (US)"
+              placeholder="e.g. Sacramento, CA"
+              value={originText}
+              onChangeText={(txt) => {
+                setOriginText(txt);
+                setOriginCoords(null);
+              }}
+              onSelectPlace={(pl) => {
+                setOriginText(pl.label);
+                setOriginCoords({ lat: pl.lat, lon: pl.lon });
+              }}
+            />
+            <button
+              type="button"
+              className="swap-btn"
+              onClick={handleSwap}
+              title="Swap origin and destination"
+            >
+              <ArrowLeftRight size={14} />
+            </button>
+            <LocationInput
+              label="Destination (US)"
+              placeholder="e.g. Reno, NV"
+              value={destText}
+              onChangeText={(txt) => {
+                setDestText(txt);
+                setDestCoords(null);
+              }}
+              onSelectPlace={(pl) => {
+                setDestText(pl.label);
+                setDestCoords({ lat: pl.lat, lon: pl.lon });
+              }}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label">Departure Date &amp; Time (Local)</label>
+            <input
+              type="datetime-local"
+              value={departureLocal}
+              onChange={(e) => setDepartureLocal(e.target.value)}
+            />
+            <div className="quick-row">
+              {[0, 6, 12, 18, 24].map((h) => (
+                <button key={h} type="button" onClick={() => applyQuickOffset(h)}>
+                  {h === 0 ? 'Now' : `+${h}h`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="two-col">
+            <div className="field">
+              <label className="field-label">Load Weight (lb)</label>
+              <input
+                type="number"
+                min={0}
+                max={120000}
+                step={500}
+                value={loadWeight}
+                onChange={(e) => setLoadWeight(e.target.value)}
+              />
+              <div className="quick-row">
+                {[18000, 35000, 45000].map((w) => (
+                  <button key={w} type="button" onClick={() => setLoadWeight(String(w))}>
+                    {(w / 1000).toFixed(0)}k lb
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field">
+              <label className="field-label">Checkpoint Spacing</label>
+              <div className="spacing-group">
+                {([10, 25, 50] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    className={spacing === sp ? 'active' : ''}
+                    onClick={() => setSpacing(sp)}
+                  >
+                    {sp} mi
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <button type="submit" className="submit-btn" disabled={loading}>
+            {loading ? (
+              <>
+                <Loader2 size={16} className="spin" /> Analyzing 3 Routes &amp; Weather…
+              </>
+            ) : (
+              <>
+                <Navigation size={16} /> Analyze Safest Route
+              </>
+            )}
+          </button>
+        </form>
+
+        {error && <div className="error-banner">{error}</div>}
+
+        {analysis && (
+          <RouteComparison
+            analysis={analysis}
+            selectedRouteId={selectedRouteId}
+            onSelectRoute={setSelectedRouteId}
+            onFocusCheckpoint={handleFocusCheckpoint}
+            onApplyDeparture={handleApplySuggestedDeparture}
+          />
+        )}
+      </aside>
+
+      <main className={`map-pane ${mobileTab === 'routes' ? 'mobile-hidden' : ''}`}>
+        <MapView
+          analysis={analysis}
+          selectedRouteId={selectedRouteId}
+          onSelectRoute={setSelectedRouteId}
+          sliderHour={sliderHour}
+          showHeatmap={showHeatmap}
+          showRoutes={showRoutes}
+          showCheckpoints={showCheckpoints}
+          focusedCheckpoint={focusedCheckpoint}
+        />
+        <HeatmapSlider
+          analysis={analysis}
+          sliderHour={sliderHour}
+          onChangeHour={(h) => {
+            setPlaying(false);
+            setSliderHour(h);
+          }}
+          playing={playing}
+          onTogglePlay={() => setPlaying((p) => !p)}
+          showHeatmap={showHeatmap}
+          onToggleHeatmap={() => setShowHeatmap((v) => !v)}
+          showRoutes={showRoutes}
+          onToggleRoutes={() => setShowRoutes((v) => !v)}
+          showCheckpoints={showCheckpoints}
+          onToggleCheckpoints={() => setShowCheckpoints((v) => !v)}
+        />
+      </main>
+    </div>
+  );
+}
+
+export default App;

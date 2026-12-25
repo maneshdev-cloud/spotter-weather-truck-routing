@@ -1,0 +1,140 @@
+export type RiskLevelNum = 0 | 1 | 2 | 3 | 4;
+
+export interface PlaceOption {
+  label: string;
+  lat: number;
+  lon: number;
+  country?: string;
+  provider?: string;
+}
+
+export interface Checkpoint {
+  index: number;
+  mile_marker: number;
+  segment_miles: number;
+  lat: number;
+  lon: number;
+  eta_utc: string;
+  hours_from_departure: number;
+  is_origin: boolean;
+  is_destination: boolean;
+  weather_available: boolean;
+  wind_mph: number | null;
+  wind_gust_mph: number | null;
+  rain_in_hr: number | null;
+  snow_in_hr: number | null;
+  forecast_time_utc: string | null;
+  risk_level: RiskLevelNum | null;
+  risk_label: string;
+  wind_base_label: string;
+  wind_final_label: string;
+  rain_label: string;
+  snow_label: string;
+  load_escalated: boolean;
+  dominant_factor: string;
+  reasons: string[];
+}
+
+export interface RiskSegmentFeature {
+  type: 'Feature';
+  properties: {
+    risk_level: number;
+    risk_label: string;
+  };
+  geometry: {
+    type: 'LineString';
+    coordinates: [number, number][];
+  };
+}
+
+export interface RouteSummary {
+  no_travel_miles: number;
+  severe_miles: number;
+  high_miles: number;
+  moderate_miles: number;
+  low_miles: number;
+  unknown_miles: number;
+  avg_risk_score: number;
+  max_risk_level: number;
+  max_risk_label: string;
+  total_miles: number;
+  duration_minutes: number;
+}
+
+export interface RouteOption {
+  id: string;
+  name: string;
+  provider: string;
+  rank: number;
+  recommended: boolean;
+  geometry: {
+    type: 'LineString';
+    coordinates: [number, number][];
+  };
+  risk_segments: RiskSegmentFeature[];
+  checkpoints: Checkpoint[];
+  summary: RouteSummary;
+}
+
+export interface DepartureWindowOption {
+  offset_hours: number;
+  departure_utc: string;
+  complete_forecast: boolean;
+  best_route_id: string;
+  best_route_name: string;
+  best_summary: RouteSummary;
+}
+
+export interface BestDepartureRecommendation {
+  recommended_offset_hours: number;
+  recommended_departure_utc: string | null;
+  improves_safety: boolean;
+  avoided_no_travel_miles?: number;
+  avoided_severe_miles?: number;
+  avoided_high_miles?: number;
+  summary: string;
+  windows: DepartureWindowOption[];
+}
+
+// Compact tuple: [lat, lon, weight, risk_level, wind_mph, rain_in_hr, snow_in_hr]
+export type HeatmapCell = [number, number, number, number, number, number, number];
+
+export interface HeatmapHourFrame {
+  hour_offset: number;
+  timestamp_utc: string;
+  cells: HeatmapCell[];
+}
+
+export interface HeatmapPayload {
+  anchor_utc: string;
+  point_count: number;
+  hours: HeatmapHourFrame[];
+}
+
+export interface AnalyzeResponse {
+  origin: PlaceOption;
+  destination: PlaceOption;
+  departure_utc: string;
+  load_weight_lb: number;
+  spacing_miles: 10 | 25 | 50;
+  recommended_route_id: string;
+  all_routes_no_travel: boolean;
+  deciding_rule: string;
+  explanation: string;
+  best_departure?: BestDepartureRecommendation;
+  warnings: string[];
+  routes: RouteOption[];
+  heatmap: HeatmapPayload;
+}
+
+export interface AnalyzeRequest {
+  origin: string;
+  destination: string;
+  origin_lat?: number;
+  origin_lon?: number;
+  dest_lat?: number;
+  dest_lon?: number;
+  departure_time: string;
+  load_weight_lb: number;
+  spacing_miles: 10 | 25 | 50;
+}
