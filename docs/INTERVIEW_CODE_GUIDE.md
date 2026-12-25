@@ -8,52 +8,38 @@ If a Spotter interviewer asks how any part of your project works, use this plain
 
 When a user clicks **"Analyze Safest Route"**:
 1. **React (`frontend/src/App.tsx`)** sends `POST /api/routes/analyze` with Origin, Destination, Departure Time (converted to UTC), Load Weight (`lb`), and Checkpoint Spacing (`10`, `25`, or `50` miles).
-2. **Geocoder (`backend/routing/geocoder.py`)** converts city/address strings into `(lat, lon)` coordinates using **Photon** (free, keyless) and falls back to **Nominatim** if needed.
-3. **Router (`backend/routing/router_client.py`)** asks **Valhalla** (`costing="truck"`) for 3 truck routes. If a highway like I-70 only gives 1 route, it asks Valhalla for north/south detour routes using perpendicular `"through"` waypoints. If Valhalla fails, it falls back to **OSRM**.
-4. **Checkpoints (`backend/routing/checkpoints.py`)** walks along each route's polyline every `10`, `25`, or `50` miles and calculates **when the truck arrives (`eta_utc`)** at each point based on route speed.
-5. **Weather (`backend/routing/weather_client.py`)** groups all unique checkpoint coordinates and fetches 6 days of hourly wind, rain, and snow in **one batched Open-Meteo call**.
-6. **Risk Engine (`backend/routing/risk_engine.py`)** grades each checkpoint, sums miles by risk level, ranks the 3 routes, and generates the **"Why This Route Won"** sentence.
-7. **Map (`frontend/src/components/MapView.tsx`)** draws the 3 routes, risk-colored segments, checkpoints, and the **0–48h WebGL heatmap**.
+2. **Geocoding Adapter (`backend/routing/adapters/geocoding_adapter.py`)** resolves locations using **Photon** (autocomplete-safe) or optional server-side TomTom/Geoapify keys—never breaking Nominatim's autocomplete ban.
+3. **Truck Routing Adapter (`backend/routing/adapters/routing_adapter.py`)** calls **TomTom Truck** (if `TOMTOM_API_KEY` is configured) or **Valhalla** (`costing="truck"`). If a highway like I-70 returns `<3` routes, it computes perpendicular highway detours; if a coast-to-coast trip exceeds Valhalla's 1,500 km cap, it stitches `<650 mi` truck-routed hops. **It never passes off car routes as truck routes.**
+4. **Checkpoints (`backend/routing/checkpoints.py`)** walks along each route every `10`, `25`, or `50` miles (always including both ends) and computes each checkpoint's exact UTC arrival time (`eta_utc`).
+5. **Weather Adapter (`backend/routing/adapters/weather_adapter.py`)** batches all unique coordinates into **Open-Meteo** in `mph` and `inch` units and aligns:
+   - **`wind_speed_10m`** (instantaneous value) to the nearest hour.
+   - **`rain` (incl. showers) and `snowfall`** (preceding-hour total, not snow depth) to the `[H, H+1)` hour bucket stored at `H+1`.
+   - Missing or out-of-range forecasts stay **`Unknown`**, never `Low`.
+6. **Risk Engine (`backend/routing/risk_engine.py`)** evaluates wind, rain, snow, and load rules, assigns halfway-to-neighbor miles to each checkpoint, ranks routes in strict safety order, checks `+0h..+24h` departure windows, and explains **"Why This Route Won"**.
+7. **Map (`frontend/src/components/MapView.tsx`)** renders all 3 routes, colored risk segments, clickable checkpoints, and the **0–48h-from-departure WebGL heatmap**.
 
 ---
 
 ## 2. File-by-File Map (Where Everything Lives)
 
-### Backend (`backend/routing/`)
-- **`risk_engine.py`**: Pure Python math with zero network calls. Easy to test!
-  - `classify_wind`, `classify_rain`, `classify_snow`: Turn numbers into `0..4` (`LOW` to `NO_TRAVEL`).
-  - `apply_load_rules`: Checks if load `> 30,000 lb` or `> 40,000 lb` makes wind more dangerous.
-  - `compute_segment_miles`: Splits route miles between checkpoints using half-way boundaries so the segments add up to **100% of route miles** and short storms never vanish in averages.
-  - `rank_and_explain_routes`: Sorts routes by `(no_travel_miles, severe_miles, high_miles, avg_risk_score, duration_minutes)` and builds the human explanation.
-  - `summarize_best_departure_windows`: Evaluates `+0h` to `+24h` departure offsets using the already-fetched Open-Meteo batch (zero extra network calls) to see if waiting avoids danger.
-- **`checkpoints.py`**:
-  - `decode_polyline`: Unpacks Valhalla's compressed `polyline6` string into `(lat, lon)` points.
-  - `build_checkpoints`: Places checkpoints every 10/25/50 miles + calculates each checkpoint's ETA.
-  - `build_colored_segments`: Splits the route line into colored GeoJSON pieces (`Green -> Yellow -> Orange -> Red -> Crimson`).
-- **`weather_client.py`**:
-  - Rounds coordinates to 2 decimal places (~0.7 mi) so nearby points share one Open-Meteo lookup.
-  - Checks `hourly_units` defensively so units are always `mph` and `in/hr`.
-  - Returns `None` (`Forecast Unavailable`) if an ETA is outside Open-Meteo's real forecast range—**never guesses data**.
-- **`views.py`**: Validates inputs (`spacing` must be 10/25/50, `departure_time` cannot be in the past or >72h away), runs steps 2–6, and returns clean JSON or proper `400`/`422`/`502` HTTP errors.
-
-### Frontend (`frontend/src/`)
-- **`App.tsx`**: Holds form inputs, preset buttons, loading/error states, and triggers a silent `/api/health` ping on load so Render's free server wakes up early.
-- **`MapView.tsx`**: Wraps **MapLibre GL JS** using OpenFreeMap tiles. Preloads all 49 heatmap hours once, then moves the slider using `map.setFilter(...)` on the GPU—making animation buttery smooth.
-- **`RouteComparison.tsx`**: Shows the "Why This Route Won" box, the **Best Time to Leave** window comparison (`+0h..+24h`), the audit table, clickable **Risk Timeline** bars, and **"Show the Math"** checkpoint cards.
-- **`HeatmapSlider.tsx`**: Play/pause and 0–48h slider bar.
+- **`backend/routing/risk_engine.py`**: Pure Python math with zero network calls (`classify_wind`, `classify_rain`, `classify_snow`, `apply_load_rules`, `compute_segment_miles`, `rank_and_explain_routes`, `summarize_best_departure_windows`).
+- **`backend/routing/adapters/`**: Clean separation of Routing, Weather, and Geocoding providers with server-side API keys (`.env.example`).
+- **`backend/routing/checkpoints.py`**: Polyline decoding, Haversine spacing, UTC ETA interpolation, and risk-colored GeoJSON segment splitting.
+- **`frontend/src/components/MapView.tsx`**: MapLibre GL JS + OpenFreeMap Positron tiles; preloads all 49 hours once and scrubs the heatmap on the GPU via `map.setFilter(...)`.
+- **`frontend/src/components/RouteComparison.tsx`**: "Why This Route Won" banner (`Do not depart` / `Unknown Data` / `Recommended`), Best Time to Leave chips, audit table, clickable Risk Timeline bars, and "Show the Math" checkpoints.
 
 ---
 
 ## 3. Common Spotter Interview Questions & Short Answers
 
-- **Q: Why did you choose Valhalla + Open-Meteo + MapLibre instead of Google Maps or Leaflet?**
-  - *A:* Valhalla has a native `truck` profile with zero API key friction; Open-Meteo lets us batch 70 coordinates in a single 0.4s HTTP request with `mph` and `inch` units; and MapLibre renders heatmaps on the GPU (`setFilter`) at 60 FPS, whereas CPU canvas plugins like `leaflet.heat` stutter when dragging a 48-hour slider.
+- **Q: Why did you separate routing and weather into adapters?**
+  - *A:* So we can switch between keyless Valhalla (`costing="truck"`) and commercial TomTom (`TOMTOM_API_KEY` kept safely on the Django server) without touching the risk engine or React UI—and guarantee we never fall back to car routing.
 
-- **Q: How did you handle ambiguous rules in the prompt?**
-  - *A:* For overlapping rain/snow bounds (like `0.25 in/hr`) and fractional wind gaps (like `34.5 mph`), safety comes first in trucking—so I chose the **safer higher-risk tier**, ranked **fewest `No Travel` miles first**, and documented every rule with matching unit tests in `test_risk_engine.py`.
+- **Q: Why does rain/snow alignment differ from wind alignment in Open-Meteo?**
+  - *A:* Open-Meteo's docs define `wind_speed_10m` as an **instantaneous** reading at timestamp `T`, whereas `rain` (including showers) and `snowfall` are **preceding-hour totals** covering `(T-1h) -> T`. So if a truck arrives at `14:20 UTC`, instantaneous wind comes from `14:00`, while precipitation falling during `[14:00, 15:00)` comes from the `15:00` bucket.
 
-- **Q: Why didn't you just average checkpoint scores?**
-  - *A:* If a 500-mile route has 19 safe checkpoints and 1 blizzard checkpoint, a simple average looks calm. By weighting each checkpoint by its exact **segment miles** and tracking `no_travel_miles`, `severe_miles`, and `high_miles` separately before average risk, a 25-mile danger zone always stays visible and drives the ranking.
+- **Q: How do you handle missing weather data?**
+  - *A:* Missing or out-of-horizon data is marked **`Unknown`**, never **`Low`**. Any route with Unknown miles is clearly flagged in the UI and cannot be presented as verified safe.
 
-- **Q: How does your app avoid slow Render cold starts?**
-  - *A:* Render's free tier sleeps after 15 minutes of inactivity. Our frontend fires a lightweight `/api/health` request as soon as the page mounts, waking the backend in the background while the user fills in their route. Also, keeping the Django API stateless means we don't risk Render's 30-day free Postgres database expiring.
+- **Q: Why use MapLibre GL instead of `leaflet.heat`?**
+  - *A:* MapLibre filters all 49 preloaded hourly heatmap frames directly on the GPU (`setFilter`) at 60 FPS with zero network calls per slider move, whereas CPU canvas plugins stutter during rapid scrubbing.

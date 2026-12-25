@@ -234,12 +234,13 @@ export function App() {
 
         {showRulesModal && (
           <div className="rules-drawer">
-            <strong>Exact Risk &amp; Safer-Boundary Rules</strong>
+            <strong>Exact Risk &amp; Ranking Rules</strong>
             <ul>
-              <li><b>Wind:</b> &lt;25 Low · 25–34 Mod · &gt;34–44 High · &gt;44–54 Severe · &gt;54 No Travel</li>
-              <li><b>Rain:</b> &lt;0.10 Low · 0.10–&lt;0.25 Mod · 0.25–&lt;0.50 High · 0.50–1.00 Severe · &gt;1.00 No Travel</li>
-              <li><b>Snow:</b> &lt;0.50 Low · 0.50–&lt;1.0 Mod · 1.0–&lt;2.0 High · 2.0–3.0 Severe · &gt;3.0 No Travel</li>
-              <li><b>Load:</b> High wind + &gt;40,000 lb → Severe · Severe wind + &gt;30,000 lb → No Travel</li>
+              <li><b>Wind (mph):</b> &lt;25 Low · 25–&lt;35 Mod · 35–&lt;45 High · 45–&lt;55 Severe · &ge;55 No Travel</li>
+              <li><b>Rain (in/hr):</b> &lt;0.10 Low · 0.10–&lt;0.25 Mod · 0.25–&lt;0.50 High · 0.50–1.00 Severe · &gt;1.00 No Travel</li>
+              <li><b>Snow (in/hr):</b> &lt;0.5 Low · 0.5–&lt;1.0 Mod · 1.0–&lt;2.0 High · 2.0–3.0 Severe · &gt;3.0 No Travel</li>
+              <li><b>Load:</b> 35–&lt;45 mph + &gt;40,000 lb → Severe · 45–&lt;55 mph + &gt;30,000 lb → No Travel</li>
+              <li><b>Missing data:</b> Marked <i>Unknown</i> (never assumed Low/Safe)</li>
               <li><b>Rank order:</b> No Travel mi → Severe mi → High mi → Avg risk → Travel time</li>
             </ul>
           </div>

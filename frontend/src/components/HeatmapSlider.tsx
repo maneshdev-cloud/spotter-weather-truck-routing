@@ -50,6 +50,7 @@ export function HeatmapSlider({
           <span className="legend-item"><i style={{ background: '#f97316' }} /> High</span>
           <span className="legend-item"><i style={{ background: '#dc2626' }} /> Severe</span>
           <span className="legend-item"><i style={{ background: '#7f1d1d', border: '1px dashed #fecaca' }} /> No Travel</span>
+          <span className="legend-item"><i style={{ background: '#94a3b8' }} /> Unknown</span>
         </div>
         <div className="layer-toggles">
           <label><input type="checkbox" checked={showHeatmap} onChange={onToggleHeatmap} /> Heatmap</label>
@@ -64,7 +65,7 @@ export function HeatmapSlider({
             {playing ? <Pause size={15} /> : <Play size={15} />}
           </button>
           <div className="slider-meta">
-            <strong>+{sliderHour}h</strong>
+            <strong>+{sliderHour}h from departure</strong>
             {frame && (
               <span>
                 {formatLocalTime(frame.timestamp_utc)} ({formatUtcTime(frame.timestamp_utc)})

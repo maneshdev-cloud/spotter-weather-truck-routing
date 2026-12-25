@@ -24,6 +24,7 @@ export interface Checkpoint {
   rain_in_hr: number | null;
   snow_in_hr: number | null;
   forecast_time_utc: string | null;
+  precip_hour_utc?: string | null;
   risk_level: RiskLevelNum | null;
   risk_label: string;
   wind_base_label: string;
@@ -54,7 +55,8 @@ export interface RouteSummary {
   moderate_miles: number;
   low_miles: number;
   unknown_miles: number;
-  avg_risk_score: number;
+  has_unknown?: boolean;
+  avg_risk_score: number | null;
   max_risk_level: number;
   max_risk_label: string;
   total_miles: number;
@@ -119,6 +121,8 @@ export interface AnalyzeResponse {
   spacing_miles: 10 | 25 | 50;
   recommended_route_id: string;
   all_routes_no_travel: boolean;
+  any_route_unknown?: boolean;
+  recommended_has_unknown?: boolean;
   deciding_rule: string;
   explanation: string;
   best_departure?: BestDepartureRecommendation;

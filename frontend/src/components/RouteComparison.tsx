@@ -45,16 +45,28 @@ export function RouteComparison({
   return (
     <div className="results-stack">
       {/* Why this route won banner */}
-      <div className={`verdict-card ${analysis.all_routes_no_travel ? 'verdict-danger' : 'verdict-safe'}`}>
+      <div
+        className={`verdict-card ${
+          analysis.all_routes_no_travel
+            ? 'verdict-danger'
+            : analysis.recommended_has_unknown
+            ? 'verdict-warn'
+            : 'verdict-safe'
+        }`}
+      >
         <div className="verdict-head">
           {analysis.all_routes_no_travel ? (
             <ShieldAlert size={18} />
+          ) : analysis.recommended_has_unknown ? (
+            <AlertTriangle size={18} />
           ) : (
             <CheckCircle2 size={18} />
           )}
           <span>
             {analysis.all_routes_no_travel
-              ? 'NO SAFE ROUTE — DO NOT DISPATCH'
+              ? `Do not depart — Least Bad: ${analysis.routes[0]?.name}`
+              : analysis.recommended_has_unknown
+              ? `Incomplete Forecast (Unknown Data): ${analysis.routes[0]?.name}`
               : `Recommended: ${analysis.routes[0]?.name}`}
           </span>
         </div>
@@ -155,7 +167,7 @@ export function RouteComparison({
                     <td className={s.no_travel_miles > 0 ? 'num-danger' : ''}>{s.no_travel_miles.toFixed(1)}</td>
                     <td className={s.severe_miles > 0 ? 'num-severe' : ''}>{s.severe_miles.toFixed(1)}</td>
                     <td className={s.high_miles > 0 ? 'num-high' : ''}>{s.high_miles.toFixed(1)}</td>
-                    <td>{s.avg_risk_score.toFixed(2)}</td>
+                    <td>{s.avg_risk_score === null ? 'Unknown' : s.avg_risk_score.toFixed(2)}</td>
                     <td>{formatDuration(s.duration_minutes)}</td>
                   </tr>
                 );
@@ -186,8 +198,11 @@ export function RouteComparison({
                 <div className="route-card-top">
                   <div>
                     <strong>{rt.name}</strong>
-                    {rt.recommended && !analysis.all_routes_no_travel && (
+                    {rt.recommended && !analysis.all_routes_no_travel && !s.unknown_miles && (
                       <span className="badge-rec">SAFEST PICK</span>
+                    )}
+                    {rt.recommended && !analysis.all_routes_no_travel && s.unknown_miles > 0 && (
+                      <span className="badge-unknown">UNKNOWN DATA</span>
                     )}
                     {s.no_travel_miles > 0 && (
                       <span className="badge-notravel">NO TRAVEL</span>
@@ -318,6 +333,9 @@ export function RouteComparison({
                         <div className="math-rule">
                           <b>Rule verdict:</b> max({cp.wind_final_label}, {cp.rain_label}, {cp.snow_label}) ={' '}
                           <b>{cp.risk_label}</b> · {cp.reasons.join('; ')}
+                          {cp.precip_hour_utc && (
+                            <span className="muted"> (Wind @ {formatUtcTime(cp.forecast_time_utc || cp.eta_utc)}, Precip bucket → {formatUtcTime(cp.precip_hour_utc)})</span>
+                          )}
                         </div>
                       </>
                     ) : (
