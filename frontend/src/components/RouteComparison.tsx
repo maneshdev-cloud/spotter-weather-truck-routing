@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
@@ -23,7 +23,7 @@ interface Props {
   onApplyDeparture: (isoUtc: string) => void;
 }
 
-export function RouteComparison({
+export const RouteComparison = memo(function RouteComparison({
   analysis,
   selectedRouteId,
   onSelectRoute,
@@ -362,4 +362,4 @@ export function RouteComparison({
       </div>
     </div>
   );
-}
+});

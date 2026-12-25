@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -97,6 +97,15 @@ export function App() {
   const [showCheckpoints, setShowCheckpoints] = useState(true);
 
   const requestIdRef = useRef(0);
+  const runAnalysisRef = useRef<(overrides?: {
+    origin?: string;
+    originCoords?: { lat: number; lon: number } | null;
+    destination?: string;
+    destCoords?: { lat: number; lon: number } | null;
+    load?: number;
+    depIso?: string;
+  }) => Promise<void>>(async () => {});
+  runAnalysisRef.current = runAnalysis;
 
   // Silent wakeup + instant initial live demo load once backend is awake
   useEffect(() => {
@@ -190,18 +199,27 @@ export function App() {
     setDepartureLocal(toLocalDateTimeInputValue(target));
   }
 
-  function handleApplySuggestedDeparture(isoUtc: string) {
+  const handleApplySuggestedDeparture = useCallback((isoUtc: string) => {
     const dt = new Date(isoUtc);
     if (Number.isNaN(dt.getTime())) return;
     setDepartureLocal(toLocalDateTimeInputValue(dt));
-    runAnalysis({ depIso: isoUtc });
-  }
+    runAnalysisRef.current({ depIso: isoUtc });
+  }, []);
 
-  function handleFocusCheckpoint(cp: Checkpoint, routeId?: string) {
+  const handleFocusCheckpoint = useCallback((cp: Checkpoint, routeId?: string) => {
     if (routeId) setSelectedRouteId(routeId);
     setFocusedCheckpoint({ ...cp });
     setMobileTab('map');
-  }
+  }, []);
+
+  const handleToggleHeatmap = useCallback(() => setShowHeatmap((v) => !v), []);
+  const handleToggleRoutes = useCallback(() => setShowRoutes((v) => !v), []);
+  const handleToggleCheckpoints = useCallback(() => setShowCheckpoints((v) => !v), []);
+  const handleTogglePlay = useCallback(() => setPlaying((p) => !p), []);
+  const handleChangeHour = useCallback((h: number) => {
+    setPlaying(false);
+    setSliderHour(h);
+  }, []);
 
   function handleSwap() {
     setOriginText(destText);
@@ -478,18 +496,15 @@ export function App() {
         <HeatmapSlider
           analysis={analysis}
           sliderHour={sliderHour}
-          onChangeHour={(h) => {
-            setPlaying(false);
-            setSliderHour(h);
-          }}
+          onChangeHour={handleChangeHour}
           playing={playing}
-          onTogglePlay={() => setPlaying((p) => !p)}
+          onTogglePlay={handleTogglePlay}
           showHeatmap={showHeatmap}
-          onToggleHeatmap={() => setShowHeatmap((v) => !v)}
+          onToggleHeatmap={handleToggleHeatmap}
           showRoutes={showRoutes}
-          onToggleRoutes={() => setShowRoutes((v) => !v)}
+          onToggleRoutes={handleToggleRoutes}
           showCheckpoints={showCheckpoints}
-          onToggleCheckpoints={() => setShowCheckpoints((v) => !v)}
+          onToggleCheckpoints={handleToggleCheckpoints}
         />
       </main>
     </div>

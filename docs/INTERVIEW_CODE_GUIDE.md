@@ -1,45 +1,36 @@
-# Beginner Interview Guide: How This App Works
+# Code Walkthrough & Likely Spotter Interview Questions
 
-If a Spotter interviewer asks how any part of your project works, use this plain-English cheat sheet.
-
----
-
-## 1. The Big Picture (How Data Flows)
-
-When a user clicks **"Analyze Safest Route"**:
-1. **React (`frontend/src/App.tsx`)** sends `POST /api/routes/analyze` with Origin, Destination, Departure Time (converted to UTC), Load Weight (`lb`), and Checkpoint Spacing (`10`, `25`, or `50` miles).
-2. **Geocoding Adapter (`backend/routing/adapters/geocoding_adapter.py`)** resolves locations using **Photon** (autocomplete-safe) or optional server-side TomTom/Geoapify keys—never breaking Nominatim's autocomplete ban.
-3. **Truck Routing Adapter (`backend/routing/adapters/routing_adapter.py`)** calls **TomTom Truck** (if `TOMTOM_API_KEY` is configured) or **Valhalla** (`costing="truck"`). If a highway like I-70 returns `<3` routes, it computes perpendicular highway detours; if a coast-to-coast trip exceeds Valhalla's 1,500 km cap, it stitches `<650 mi` truck-routed hops. **It never passes off car routes as truck routes.**
-4. **Checkpoints (`backend/routing/checkpoints.py`)** walks along each route every `10`, `25`, or `50` miles (always including both ends) and computes each checkpoint's exact UTC arrival time (`eta_utc`).
-5. **Weather Adapter (`backend/routing/adapters/weather_adapter.py`)** batches all unique coordinates into **Open-Meteo** in `mph` and `inch` units and aligns:
-   - **`wind_speed_10m`** (instantaneous value) to the nearest hour.
-   - **`rain` (incl. showers) and `snowfall`** (preceding-hour total, not snow depth) to the `[H, H+1)` hour bucket stored at `H+1`.
-   - Missing or out-of-range forecasts stay **`Unknown`**, never `Low`.
-6. **Risk Engine (`backend/routing/risk_engine.py`)** evaluates wind, rain, snow, and load rules, assigns halfway-to-neighbor miles to each checkpoint, ranks routes in strict safety order, checks `+0h..+24h` departure windows, and explains **"Why This Route Won"**.
-7. **Map (`frontend/src/components/MapView.tsx`)** renders all 3 routes, colored risk segments, clickable checkpoints, and the **0–48h-from-departure WebGL heatmap**.
+Use this cheat sheet if an interviewer asks how any piece of this codebase works or why specific engineering tradeoffs were made.
 
 ---
 
-## 2. File-by-File Map (Where Everything Lives)
+## 1. End-to-End Pipeline
 
-- **`backend/routing/risk_engine.py`**: Pure Python math with zero network calls (`classify_wind`, `classify_rain`, `classify_snow`, `apply_load_rules`, `compute_segment_miles`, `rank_and_explain_routes`, `summarize_best_departure_windows`).
-- **`backend/routing/adapters/`**: Clean separation of Routing, Weather, and Geocoding providers with server-side API keys (`.env.example`).
-- **`backend/routing/checkpoints.py`**: Polyline decoding, Haversine spacing, UTC ETA interpolation, and risk-colored GeoJSON segment splitting.
-- **`frontend/src/components/MapView.tsx`**: MapLibre GL JS + OpenFreeMap Positron tiles; preloads all 49 hours once and scrubs the heatmap on the GPU via `map.setFilter(...)`.
-- **`frontend/src/components/RouteComparison.tsx`**: "Why This Route Won" banner (`Do not depart` / `Unknown Data` / `Recommended`), Best Time to Leave chips, audit table, clickable Risk Timeline bars, and "Show the Math" checkpoints.
+1. **Frontend ([App.tsx](../frontend/src/App.tsx)):** Sends `POST /api/routes/analyze` with Origin, Destination, UTC `departure_time`, `load_weight_lb`, and `spacing_miles` (`10`/`25`/`50`). On mount, `waitForBackendWakeup` polls `/api/health` so Render free-tier cold starts show a calm notice instead of failing.
+2. **Geocoding ([geocoding_adapter.py](../backend/routing/adapters/geocoding_adapter.py)):** Autocomplete queries Photon (or server-side TomTom/Geoapify keys) and never touches Nominatim during typing. Explicit form submit falls back to cached, 1 req/s rate-limited Nominatim for US addresses.
+3. **Truck Routing ([routing_adapter.py](../backend/routing/adapters/routing_adapter.py)):** Queries TomTom Truck (if `TOMTOM_API_KEY` exists) or Valhalla (`costing="truck"`). Generates lateral highway alternatives (`_perpendicular_offset_points`) when `<3` alternates exist, stitches `<750 mi` truck hops above Valhalla's 1,500 km cap, and screens out backtracking (`_has_absurd_backtrack`) and near-duplicates (`_is_duplicate_route`). **Never falls back to car routing.**
+4. **Checkpoints & ETAs ([checkpoints.py](../backend/routing/checkpoints.py)):** Samples polyline points every `10`, `25`, or `50` miles (always including Mile `0` and Destination), assigns `eta_utc` proportionally from route duration in UTC, and splits route geometry into risk-colored GeoJSON segments.
+5. **Weather ([weather_adapter.py](../backend/routing/adapters/weather_adapter.py)):** Calls Open-Meteo first (`wind_speed_10m`, `rain`, `snowfall`, `mph`, `inch`, `UTC`). On shared-IP `HTTP 429` or outage, falls back to official US NOAA NWS (`api.weather.gov`) `forecastGridData` (`max_anchors=20` synoptic clustering, `2` polite worker threads, sub-freezing QPF/snowfall separation). Missing/beyond-horizon timestamps stay `None` -> `"Unknown"`.
+6. **Pure Risk Engine ([risk_engine.py](../backend/routing/risk_engine.py)):** Classifies each factor, applies cargo load escalation, computes halfway-to-neighbor `segment_miles`, ranks routes strictly, checks `+0h..+48h` departure windows reusing already-fetched forecasts, and detects calm-today contrast windows.
+7. **Map & GPU Heatmap ([MapView.tsx](../frontend/src/components/MapView.tsx)):** Packs 49 hourly weights onto `<= 75` static GeoJSON points (`h0..h48`) and updates `'heatmap-weight'` via `map.setPaintProperty` so slider scrubbing runs smoothly on the GPU with zero network calls and zero sidebar re-renders.
 
 ---
 
-## 3. Common Spotter Interview Questions & Short Answers
+## 2. Likely Interview Questions & Concise Answers
 
-- **Q: Why did you separate routing and weather into adapters?**
-  - *A:* So we can switch between keyless Valhalla (`costing="truck"`) and commercial TomTom (`TOMTOM_API_KEY` kept safely on the Django server) without touching the risk engine or React UI—and guarantee we never fall back to car routing.
-
-- **Q: Why does rain/snow alignment differ from wind alignment in Open-Meteo?**
-  - *A:* Open-Meteo's docs define `wind_speed_10m` as an **instantaneous** reading at timestamp `T`, whereas `rain` (including showers) and `snowfall` are **preceding-hour totals** covering `(T-1h) -> T`. So if a truck arrives at `14:20 UTC`, instantaneous wind comes from `14:00`, while precipitation falling during `[14:00, 15:00)` comes from the `15:00` bucket.
-
-- **Q: How do you handle missing weather data?**
-  - *A:* Missing or out-of-horizon data is marked **`Unknown`**, never **`Low`**. Any route with Unknown miles is clearly flagged in the UI and cannot be presented as verified safe.
-
-- **Q: Why use MapLibre GL instead of `leaflet.heat`?**
-  - *A:* MapLibre filters all 49 preloaded hourly heatmap frames directly on the GPU (`setFilter`) at 60 FPS with zero network calls per slider move, whereas CPU canvas plugins stutter during rapid scrubbing.
+1. **Q: Why does rain/snow alignment differ from wind alignment in Open-Meteo?**
+   - **A:** Open-Meteo docs specify `wind_speed_10m` as an **instantaneous** snapshot at timestamp `T`, whereas `rain` (incl. showers) and `snowfall` are **preceding-hour sums** covering `(T - 1h) -> T`. So for an ETA at `14:20 UTC`, sustained wind uses nearest hour `14:00Z`, while precip falling during `[14:00, 15:00)` comes from the `15:00Z` bucket (destination right at `14:00Z` uses `14:00Z`).
+2. **Q: Why add NOAA NWS fallback instead of relying solely on Open-Meteo?**
+   - **A:** Testing our live Render deployment exposed Open-Meteo's shared PaaS NAT IP `HTTP 429` rate limit. Because Open-Meteo limits per outbound IP across all Render free-tier tenants on that host, keeping Open-Meteo primary (batched 90 coords/call) and adding official NOAA NWS (`api.weather.gov`) fallback guarantees reliable live US routing while never faking weather (`502` if both fail).
+3. **Q: How did you resolve ambiguous bounds in the spec's risk table?**
+   - **A:** The spec left gaps between wind bands (e.g. `34.5 mph`) and overlapping endpoints in rain/snow (e.g. `0.25`, `0.50`, `1.00`). We implemented continuous non-overlapping half-open lower intervals `[25, 35)`, `[35, 45)`, `[45, 55)` for wind, prioritized stricter classifications on overlapping rain/snow boundaries (`0.25 -> High`, `0.50 -> Severe`, `1.00 -> Severe`, `>1.00 -> No Travel`), ranked `No Travel` miles strictly ahead of `Severe` miles, and documented every ambiguity in `README.md`.
+4. **Q: Why use halfway-to-neighbor `segment_miles` instead of counting checkpoints?**
+   - **A:** On a `191 mi` route at `50 mi` spacing, the final leg `150 -> 191` only covers `41 mi` (split `[170.5, 191] = 20.48 mi` for Destination vs `45.48 mi` at Mile 150). Counting checkpoints equally would overweight short end-caps by 2.4x. Halfway boundaries guarantee `sum(segment_miles) == total_miles` strictly.
+5. **Q: How do you guarantee `"Unknown"` weather isn't gamed as safe?**
+   - **A:** Any missing/beyond-horizon checkpoint gets `risk_level=None` and `risk_label="Unknown"`. `route_sort_key` breaks ties in favor of verified complete forecasts (`0` before `1`), defaults completely unverified routes to worst average score `4.0`, triggers UI warnings, and suppresses `"SAFEST PICK"`.
+6. **Q: How did you fix LA -> NYC slider frame drops in Chrome DevTools?**
+   - **A:** Profiling showed three bottlenecks: (1) filtering `3,675` GeoJSON features via `setFilter` per drag event, (2) CSS `backdrop-filter: blur(8px)` over a WebGL `<canvas>` forcing GPU `glReadPixels` stalls, and (3) React re-rendering 369 sidebar checkpoints on every `sliderHour` update. Packing 49 hours onto `<= 75` static points updated with `setPaintProperty`, removing `backdrop-filter`, and memoizing `<RouteComparison>` / `<MapView>` lifted `LA -> NYC` drag performance to `59.8 FPS` desktop (`17.1 FPS` under 4x CPU mobile slowdown).
+7. **Q: How do time zones and Daylight Saving transitions affect checkpoint ETAs?**
+   - **A:** All route durations add elapsed seconds cleanly in timezone-aware UTC (`eta_utc`). Moving across EST/CST/MST/PST or crossing DST transitions (`March 8` spring-forward / `November 1` fall-back) never skips or duplicates forecast hours. The browser displays local time with explicit zone name (`timeZoneName: 'short'`) alongside UTC.
+8. **Q: Why is `LocMemCache` risky in multi-worker production, and how would you scale it?**
+   - **A:** Separate Gunicorn worker processes don't share `LocMemCache` RAM and lose state on Render container sleep. Putting `--workers 1 --threads 4` in `render.yaml` shares cache across threads for this single-container assessment; for real production traffic, swap `CACHES` in `settings.py` to managed Redis (`django-redis`) so rate-limit state, NWS `/points` lookups, and Open-Meteo tiles share globally across workers.

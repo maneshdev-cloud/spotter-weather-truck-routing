@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { AnalyzeResponse, Checkpoint } from '../types';
@@ -17,7 +17,7 @@ interface Props {
 
 const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 
-export function MapView({
+export const MapView = memo(function MapView({
   analysis,
   selectedRouteId,
   onSelectRoute,
@@ -38,26 +38,34 @@ export function MapView({
     if (!analysis) {
       return { type: 'FeatureCollection' as const, features: [] };
     }
-    const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+    // Pack all 49 hourly weights per static corridor point (<=75 points instead of 3,675 features)
+    const byPoint = new Map<
+      string,
+      { lon: number; lat: number; props: Record<string, number> }
+    >();
     for (const frame of analysis.heatmap.hours) {
+      const hKey = `h${frame.hour_offset}`;
       for (const cell of frame.cells) {
-        const [lat, lon, weight, riskLevel, wind, rain, snow] = cell;
-        features.push({
-          type: 'Feature',
-          properties: {
-            hour: frame.hour_offset,
-            weight,
-            risk_level: riskLevel,
-            wind,
-            rain,
-            snow,
-          },
-          geometry: {
-            type: 'Point',
-            coordinates: [lon, lat],
-          },
-        });
+        const [lat, lon, weight] = cell;
+        const key = `${lat},${lon}`;
+        let entry = byPoint.get(key);
+        if (!entry) {
+          entry = { lon, lat, props: {} };
+          byPoint.set(key, entry);
+        }
+        entry.props[hKey] = weight;
       }
+    }
+    const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+    for (const entry of byPoint.values()) {
+      features.push({
+        type: 'Feature',
+        properties: entry.props,
+        geometry: {
+          type: 'Point',
+          coordinates: [entry.lon, entry.lat],
+        },
+      });
     }
     return { type: 'FeatureCollection' as const, features };
   }, [analysis]);
@@ -110,14 +118,13 @@ export function MapView({
         data: { type: 'FeatureCollection', features: [] },
       });
 
-      // 1. WebGL Heatmap layer (filtered in GPU by hour)
+      // 1. WebGL Heatmap layer (zero-worker-roundtrip paint property per hour across <=75 static points)
       map.addLayer({
         id: 'corridor-heatmap-layer',
         type: 'heatmap',
         source: 'corridor-heatmap-src',
-        filter: ['==', ['get', 'hour'], 0],
         paint: {
-          'heatmap-weight': ['coalesce', ['get', 'weight'], 0.1],
+          'heatmap-weight': ['coalesce', ['get', 'h0'], 0],
           'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 3, 1.35, 9, 2.2],
           'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 3, 24, 6, 36, 10, 52],
           'heatmap-opacity': 0.78,
@@ -458,11 +465,15 @@ export function MapView({
     }
   }, [analysis, selectedRouteId]);
 
-  // GPU filter update for 0-48h slider (instant 60 FPS, zero network calls)
+  // GPU paint-property update for 0-48h slider (zero GeoJSON re-tiling, zero network calls)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !readyRef.current || !map.getLayer('corridor-heatmap-layer')) return;
-    map.setFilter('corridor-heatmap-layer', ['==', ['get', 'hour'], sliderHour]);
+    map.setPaintProperty('corridor-heatmap-layer', 'heatmap-weight', [
+      'coalesce',
+      ['get', `h${sliderHour}`],
+      0,
+    ]);
   }, [sliderHour]);
 
   // Toggle visibility layers cleanly
@@ -514,4 +525,4 @@ export function MapView({
   }, [focusedCheckpoint]);
 
   return <div ref={containerRef} className="map-canvas" />;
-}
+});

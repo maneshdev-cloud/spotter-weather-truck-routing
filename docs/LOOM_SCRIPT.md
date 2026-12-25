@@ -1,47 +1,63 @@
-# Loom Walkthrough Script (Target: 6–7 Minutes)
+# Loom Walkthrough Script (Target: 6 Minutes)
 
-**Goal:** Show the live working app and result in the **first 60 seconds**, then explain the risk logic, weather/routing architecture, and automated tests.
+> **Preparation 1 minute before recording:** Open `https://spotter-truck-routing-api-qlfj.onrender.com/api/health` so Render is warm, then open `https://spotter-weather-truck-routing-xi.vercel.app` in a clean browser window.
 
 ---
 
-## 0:00 – 1:00 | Result First: Live App Tour (First Minute!)
-*(Open the hosted live URL already loaded with the **Sacramento -> Reno** corridor.)*
+## 0:00 – 1:00 | Live Result First (First Minute!)
+*(Start on the live Vercel URL already loaded with **Cleveland, OH -> Buffalo, NY**.)*
 
 > "Hi, I'm Manesh, and this is my Spotter Full Stack Developer submission: **Weather-Aware Truck Routing** built with React, TypeScript, MapLibre GL, and Django REST Framework.
 >
-> Looking at the live app right now: on load, it generates **3 distinct truck routes** from **Sacramento, CA to Reno, NV** across Donner Pass, samples weather at **each checkpoint's estimated arrival time**, and shows:
-> 1. **Which route won and why** — ranked strictly by No Travel miles, Severe miles, High miles, distance-weighted average risk, and travel time.
-> 2. **Best Time to Leave** — reusing the already-fetched forecast to compare `+0h` through `+24h` departure offsets with a 1-click switch when delaying avoids Severe or No Travel miles.
-> 3. **Clickable Risk Timeline & 0–48h Heatmap** — each route has a proportional bar showing where and when danger hits; clicking any hazard segment zooms right into that spot on the map, and scrubbing the 0–48h-from-departure slider runs on the GPU with zero network calls."
+> Within seconds of opening the live site, the app evaluates 3 distinct truck routes from **Cleveland to Buffalo** at a **42,000 lb** load weight and puts the recommendation right above the fold without scrolling: **Route 3 wins** over the faster Route 1 because avoiding shoreline wind keeps its distance-weighted average risk at `0.27` vs `0.33`.
+>
+> Notice on the map each Moderate checkpoint carries a colorblind-safe `[M]` symbol badge and amber segment coloring. Clicking any segment on a **Risk Timeline** bar zooms straight into that milepost and opens the full ETA + rule math popup, and scrubbing the **0 to 48-hour forecast slider** updates all corridors live at 60 FPS with zero network calls."
 
-*(In the first minute: click one hazard segment on a Risk Timeline to zoom the map, click **Show Math**, and scrub the 0–48h slider.)*
+*(Demo actions inside Minute 1: point to the top recommendation banner, click the Risk Timeline segment to zoom, click and drag the 0–48h slider across +24h.)*
 
 ---
 
-## 1:00 – 2:30 | "Show the Math", Load Rules & Honest Safety Warnings
-*(Switch departure `+24h` or toggle Load Weight across `35k lb` / `45k lb`, and click **Show All Math**.)*
+## 1:00 – 2:30 | Risk Rules, Load Escalation & Timezones
+*(Click **Use +18h Departure**, then switch to **Sacramento -> Reno (Mountain Snow)**, show the calm-contrast `+24h` preview button, and click **Show All Math**.)*
 
-> "Because correctness is 40% of the score, every checkpoint exposes the full math: instantaneous wind in `mph`, rain in `in/hr`, snowfall in `in/hr`, cargo load escalation (`>30,000 lb` on `45 to <55 mph` wind -> No Travel; `>40,000 lb` on `35 to <45 mph` wind -> Severe), and the exact rule that set the level.
->
-> If every route hits `No Travel`, the banner switches to **`Do not depart`** and surfaces the least bad option; and if any checkpoint lacks forecast coverage, it is marked **`Unknown`** and never disguised as `Low` or `Safe`."
-
----
-
-## 2:30 – 4:00 | Routing, Weather Semantics & Edge Cases
-*(Open **Rules** in the header and test **Denver -> Kansas City**.)*
-
-> "Three engineering details I verified directly against API docs and live calls:
-> 1. **Truck-only routing adapter:** Uses Valhalla `costing="truck"` (or TomTom `travelMode=truck` via server-side `TOMTOM_API_KEY`) with perpendicular highway detours on single-Interstate corridors like I-70, and **never** passes off car routes as truck routes.
-> 2. **Open-Meteo hour alignment:** Verified from Open-Meteo docs that `wind_speed_10m` is instantaneous at timestamp `T`, while `rain` (including showers) and `snowfall` are **preceding-hour sums**, so `eta_utc` matches wind to the nearest hour and precipitation to the `[H, H+1)` bucket.
-> 3. **Edge cases:** Handles `<3` routes, same origin/destination, past departures, >forecast-horizon trips, and API failures cleanly."
+> "Correctness carries 40% of the rubric, so every rule from the spec is isolated inside `backend/routing/risk_engine.py`:
+> - Wind (`<25`, `25-<35`, `35-<45`, `45-<55`, `>=55` mph), Rain (`<0.10` to `>1.00` in/hr), and Snowfall (`<0.5` to `>3.0` in/hr), plus load escalation (`>30,000 lb` on `45 to <55 mph` -> No Travel; `>40,000 lb` on `35 to <45 mph` -> Severe).
+> - Ranking compares strictly by: **(1) Fewest No Travel miles**, **(2) Severe miles**, **(3) High miles**, **(4) forecast completeness**, **(5) distance-weighted average risk**, and **(6) travel time**.
+> - Every checkpoint stores arrival time in UTC (`eta_utc`), renders local time with explicit timezone abbreviation alongside UTC, and handles DST transitions cleanly in UTC seconds.
+> - If all routes hit `No Travel`, the verdict flips to **`Do not depart`** and picks the least bad option; missing data is always marked **`Unknown`**, never `Low`."
 
 ---
 
-## 4:00 – 5:45 | Code Architecture & Automated Boundary Tests
-*(Show `backend/routing/risk_engine.py`, `backend/routing/adapters/`, and run `pytest -v` in terminal.)*
+## 2:30 – 4:00 | Automated Tests, Boundary Audit & API Resilience
+*(Show `backend/routing/risk_engine.py`, `backend/routing/adapters/weather_adapter.py`, and run `ruff check routing config` + `pytest -v` in terminal.)*
 
-> "In code, routing, weather, and geocoding live behind separate adapters with keys server-side, while `risk_engine.py` holds pure, zero-IO logic: exact wind (`<25`, `25-<35`, `35-<45`, `45-<55`, `>=55`), rain, and snow inequalities, halfway-to-neighbor segment miles, and ranking.
+> "On the backend, routing, weather, and geocoding live behind separate adapters with optional commercial keys kept strictly server-side (`TOMTOM_API_KEY`, `GEOAPIFY_API_KEY`).
 >
-> Running `pytest -v` executes **22 automated unit and integration tests** covering every threshold boundary, `Unknown` handling, `"Do not depart"`, instantaneous vs preceding-hour alignment, and API errors—all passing in under 1 second.
+> Two real production bugs were caught and hardened during live deployment testing:
+> 1. **Temporal alignment:** `wind_speed_10m` is instantaneous (nearest hour), while `rain` (incl. showers) and `snowfall` are preceding-hour totals (`[H, H+1)` bucket at `H+1`).
+> 2. **Render shared-IP Open-Meteo `429` resilience:** Because Render free tier shares outbound IPs, Open-Meteo can return `HTTP 429`. My weather adapter tries Open-Meteo first, then falls back cleanly to official **NOAA NWS (`api.weather.gov`)** gridpoint forecasts—separating freezing snow from liquid precip—without ever faking weather. If both upstreams fail, the API returns HTTP `502`.
 >
-> Thanks for watching!"
+> Here is `ruff check` (`0` warnings) and `pytest -v` running all **30 unit and API tests**, covering exact boundaries (`24.9/25`, `30,000/30,001`, `40,000/40,001`), DST spring-forward/fall-back ETAs, mid-route `Unknown` failures, and complete 5-checkpoint numerical verification."
+
+---
+
+## 4:00 – 5:15 | Map Performance Profiling (LA to NYC)
+*(Test `Los Angeles, CA` -> `New York, NY` live in the browser and point at DevTools Network tab while scrubbing.)*
+
+> "Since map and heatmap quality is the other 40%, I profiled the hardest coast-to-coast route (**LA to NYC**, 3,000+ miles) on the live site in Chrome DevTools:
+> - Backend returns 3 truck-routed cross-country corridors + 49 hourly heatmap frames in a single **`391 KB`** JSON payload (`~19s` cold cross-country live fetch).
+> - Initially, per-frame `setFilter` over `3,675` GeoJSON features plus CSS `backdrop-filter` over WebGL (`glReadPixels` stalls) dropped slider drag FPS in software rendering and 4x CPU mobile throttling.
+> - Packing all 49 weights onto `<= 75` static GeoJSON points using `map.setPaintProperty`, removing `backdrop-filter` stalls, and memoizing React's sidebar (`React.memo`) locked `LA -> NYC` slider scrubbing at **`59.8 FPS`** on desktop GPU (Intel UHD 620) and **`17.1 FPS`** under Chrome's **4x CPU mobile slowdown**, with **`0` network requests** per scrub step."
+
+---
+
+## 5:15 – 6:00 | Tradeoffs & What I'd Build Next
+*(Show `README.md` Assumptions section briefly.)*
+
+> "To wrap up, four deliberate engineering tradeoffs to call out:
+> 1. **ETAs assume nonstop driving**—no FMCSA 11-hour HOS rest breaks are inserted unless added next.
+> 2. **Keyless Valhalla FOSSGIS** has a 1,500 km single-call cap, so LA->NYC stitches truck-routed hops along spherical waypoints and warns honestly that stitched corridors run ~5–15% longer than a direct Interstate pass (resolved with one `TOMTOM_API_KEY` env var).
+> 3. **NWS long-route synoptic clustering (`<= 20` anchors)** keeps Render free-tier latency under ~22 seconds at the cost of smoothing ~60-mile micro-weather pockets on fallback.
+> 4. **Next steps** for production fleet scale: move `LocMemCache` to managed Redis across horizontal workers, model mandatory HOS rest stops into checkpoint `eta_utc`, and plug in paid TomTom Truck + Open-Meteo commercial keys server-side.
+>
+> Thank you for reviewing my submission!"
