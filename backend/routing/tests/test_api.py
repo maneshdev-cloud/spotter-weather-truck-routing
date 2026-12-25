@@ -30,6 +30,20 @@ def test_validation_rejects_bad_inputs():
     )
     assert r2.status_code == 400
 
+    r3 = client.post(
+        "/api/routes/analyze",
+        {"origin": "<script>alert(1)</script>", "destination": "Reno, NV", "spacing_miles": 25},
+        format="json",
+    )
+    assert r3.status_code == 400
+
+    r4 = client.post(
+        "/api/routes/analyze",
+        {"origin": "", "destination": "Reno, NV", "spacing_miles": 25},
+        format="json",
+    )
+    assert r4.status_code == 400
+
 
 def test_analyze_routes_happy_path_mocked():
     client = APIClient()
@@ -66,10 +80,10 @@ def test_analyze_routes_happy_path_mocked():
         },
     ]
 
-    def fake_weather(points, forecast_days=6):
+    def fake_weather(points, forecast_days=6, step_deg=None):
         out = {}
         for lat, lon in points:
-            k = (round(lat, 2), round(lon, 2))
+            k = (round(lat, 1), round(lon, 1))
             is_bad = abs(lat - 39.31) < 0.25
             out[k] = {
                 "times": times,

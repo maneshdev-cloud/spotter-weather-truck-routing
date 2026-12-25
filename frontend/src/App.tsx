@@ -97,7 +97,9 @@ export function App() {
         setError('Backend server took too long to wake up. Click "Analyze Safest Route" to retry.');
         return;
       }
-      runAnalysis();
+      if (requestIdRef.current === 0) {
+        runAnalysis();
+      }
     })();
     return () => {
       active = false;

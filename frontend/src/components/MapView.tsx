@@ -279,6 +279,8 @@ export function MapView({
         const coords = feat.geometry.coordinates as [number, number];
         const reasons = String(p.reasons || '').split(' || ').filter(Boolean);
         const color = RISK_COLORS[Number(p.risk_level)] || '#475569';
+        const fmt = (v: unknown, unit: string) =>
+          v === null || v === undefined || v === '' || v === 'null' ? 'Unknown' : `${v} ${unit}`;
         const html = `
           <div class="map-popup">
             <div class="popup-head">
@@ -287,9 +289,9 @@ export function MapView({
             </div>
             <div class="popup-eta">ETA: ${p.eta_local}<br/><span class="muted">(${p.eta_utc})</span></div>
             <div class="popup-grid">
-              <span>Wind: <b>${p.wind_mph ?? 'N/A'} mph</b></span>
-              <span>Rain: <b>${p.rain_in_hr ?? 'N/A'} in/hr</b></span>
-              <span>Snow: <b>${p.snow_in_hr ?? 'N/A'} in/hr</b></span>
+              <span>Wind: <b>${fmt(p.wind_mph, 'mph')}</b></span>
+              <span>Rain: <b>${fmt(p.rain_in_hr, 'in/hr')}</b></span>
+              <span>Snow: <b>${fmt(p.snow_in_hr, 'in/hr')}</b></span>
               <span>Segment: <b>${p.segment_miles} mi</b></span>
             </div>
             <div class="popup-reasons">${reasons.map((r) => `<div>• ${r}</div>`).join('')}</div>
@@ -470,6 +472,8 @@ export function MapView({
     if (!map || !popup || !focusedCheckpoint || !readyRef.current) return;
     map.flyTo({ center: [focusedCheckpoint.lon, focusedCheckpoint.lat], zoom: Math.max(map.getZoom(), 7.5), duration: 500 });
     const color = RISK_COLORS[focusedCheckpoint.risk_level ?? -1] || '#475569';
+    const fmtFocused = (v: number | null, unit: string) =>
+      v === null || v === undefined ? 'Unknown' : `${v} ${unit}`;
     popup
       .setLngLat([focusedCheckpoint.lon, focusedCheckpoint.lat])
       .setHTML(`
@@ -480,9 +484,9 @@ export function MapView({
           </div>
           <div class="popup-eta">ETA: ${formatLocalTime(focusedCheckpoint.eta_utc)}<br/><span class="muted">(${formatUtcTime(focusedCheckpoint.eta_utc)})</span></div>
           <div class="popup-grid">
-            <span>Wind: <b>${focusedCheckpoint.wind_mph ?? 'N/A'} mph</b></span>
-            <span>Rain: <b>${focusedCheckpoint.rain_in_hr ?? 'N/A'} in/hr</b></span>
-            <span>Snow: <b>${focusedCheckpoint.snow_in_hr ?? 'N/A'} in/hr</b></span>
+            <span>Wind: <b>${fmtFocused(focusedCheckpoint.wind_mph, 'mph')}</b></span>
+            <span>Rain: <b>${fmtFocused(focusedCheckpoint.rain_in_hr, 'in/hr')}</b></span>
+            <span>Snow: <b>${fmtFocused(focusedCheckpoint.snow_in_hr, 'in/hr')}</b></span>
             <span>Segment: <b>${focusedCheckpoint.segment_miles} mi</b></span>
           </div>
           <div class="popup-reasons">${focusedCheckpoint.reasons.map((r) => `<div>• ${r}</div>`).join('')}</div>

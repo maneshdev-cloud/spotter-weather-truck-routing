@@ -5,6 +5,7 @@ REST API views for Spotter Weather-Aware Truck Routing.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import math
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -20,6 +21,7 @@ from routing.adapters import (
     resolve_place,
     search_places,
 )
+from routing.adapters.weather_adapter import choose_grid_step, weather_grid_key
 from routing.checkpoints import build_checkpoints, build_colored_segments, simplify_geojson_line
 from routing.risk_engine import (
     evaluate_checkpoint_weather,
@@ -54,12 +56,25 @@ class AnalyzeRoutesView(APIView):
     def post(self, request):
         data = request.data or {}
 
-        origin_raw = data.get("origin", "")
-        dest_raw = data.get("destination", "")
+        origin_raw = str(data.get("origin", "")).strip()
+        dest_raw = str(data.get("destination", "")).strip()
         origin_lat = data.get("origin_lat")
         origin_lon = data.get("origin_lon")
         dest_lat = data.get("dest_lat")
         dest_lon = data.get("dest_lon")
+
+        if (not origin_raw and (origin_lat is None or origin_lon is None)) or (
+            not dest_raw and (dest_lat is None or dest_lon is None)
+        ):
+            return Response(
+                {"error": "Both origin and destination are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if any(ch in origin_raw + dest_raw for ch in ("<", ">", "{", "}")):
+            return Response(
+                {"error": "Location contains invalid characters. Enter a valid US city, state, or street address."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             spacing = int(data.get("spacing_miles", 25))
@@ -139,6 +154,7 @@ class AnalyzeRoutesView(APIView):
 
         # 3. Generate checkpoints along each route
         all_cp_coords: list[tuple[float, float]] = []
+        max_eta_utc = dep_utc + timedelta(hours=49)
         for rt in raw_routes:
             cps = build_checkpoints(
                 rt["coords"],
@@ -150,10 +166,21 @@ class AnalyzeRoutesView(APIView):
             rt["checkpoints"] = cps
             for cp in cps:
                 all_cp_coords.append((cp["lat"], cp["lon"]))
+                eta_dt = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
+                if eta_dt + timedelta(hours=25) > max_eta_utc:
+                    max_eta_utc = eta_dt + timedelta(hours=25)
+
+        # Request only as many forecast days as needed (3..7) to stay polite on Open-Meteo rate limits
+        utc_midnight = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        needed_days = int(math.ceil((max_eta_utc - utc_midnight).total_seconds() / 86400.0)) + 1
+        forecast_days = max(3, min(7, needed_days))
+        grid_step = choose_grid_step(len(all_cp_coords))
 
         # 4. Fetch batched Open-Meteo forecasts (never faked)
         try:
-            forecast_map = fetch_forecasts_for_points(all_cp_coords, forecast_days=6)
+            forecast_map = fetch_forecasts_for_points(
+                all_cp_coords, forecast_days=forecast_days, step_deg=grid_step
+            )
         except WeatherError as exc:
             return Response(
                 {"error": f"Weather forecast service failed: {exc}"},
@@ -166,7 +193,7 @@ class AnalyzeRoutesView(APIView):
         for rt in raw_routes:
             evaluated_cps: list[dict] = []
             for cp in rt["checkpoints"]:
-                k = (round(cp["lat"], 2), round(cp["lon"], 2))
+                k = weather_grid_key(cp["lat"], cp["lon"], grid_step)
                 fc = forecast_map.get(k)
                 eta_dt = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
                 wx = (
@@ -273,7 +300,7 @@ class AnalyzeRoutesView(APIView):
             for rt in raw_routes:
                 cand_cps: list[dict] = []
                 for cp in rt["checkpoints"]:
-                    k = (round(cp["lat"], 2), round(cp["lon"], 2))
+                    k = weather_grid_key(cp["lat"], cp["lon"], grid_step)
                     fc = forecast_map.get(k)
                     base_eta = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
                     shifted_eta = base_eta + timedelta(hours=offset_h)
@@ -321,6 +348,8 @@ class AnalyzeRoutesView(APIView):
             forecast_map,
             departure_utc=dep_utc,
             load_weight_lb=load_weight_lb,
+            step_deg=grid_step,
+            forecast_days=forecast_days,
         )
 
         return Response(

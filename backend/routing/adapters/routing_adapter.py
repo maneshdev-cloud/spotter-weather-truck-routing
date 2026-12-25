@@ -221,7 +221,7 @@ def _route_valhalla_hops(
             all_coords.extend(leg["coords"])
         total_mi += leg["distance_miles"]
         total_sec += leg["duration_seconds"]
-        time.sleep(0.15)  # Respect FOSSGIS fair-use pacing
+        time.sleep(0.05)  # Respect FOSSGIS fair-use pacing
 
     if len(all_coords) < 2:
         return None
@@ -274,8 +274,8 @@ def _slerp_waypoints(
             lat = origin[0] + dlat * frac
             lon = origin[1] + dlon * frac
         bow = math.sin(math.pi * frac) * bow_deg
-        lat = max(24.5, min(49.0, lat + plat * bow))
-        lon = max(-124.5, min(-67.0, lon + plon * bow))
+        lat = max(24.5, min(71.0, lat + plat * bow))
+        lon = max(-172.0, min(-66.5, lon + plon * bow))
         wps.append((round(lat, 4), round(lon, 4)))
     wps.append(dest)
     return wps
@@ -325,6 +325,9 @@ def _fetch_valhalla_long_corridors(
         rt = _route_valhalla_hops(client, wps, costing_options, f"Route {idx}")
         if rt and not _has_absurd_backtrack(rt["coords"], origin, dest) and not _is_duplicate_route(rt, routes):
             routes.append(rt)
+        elif idx == 1 and not rt:
+            # Central corridor failed (e.g. ocean/unroutable like Hawaii->mainland); fail fast
+            break
 
     # Reject routes that are >35% longer than the shortest found corridor
     if routes:
@@ -351,11 +354,9 @@ def _fetch_valhalla_truck_routes(
     with httpx.Client(timeout=25.0, headers=VALHALLA_HEADERS) as client:
         # Handle ultra-long US cross-country routes (>780 mi chord) via multi-hop truck routing
         if chord_miles > 780.0:
-            long_routes = _fetch_valhalla_long_corridors(
+            return _fetch_valhalla_long_corridors(
                 client, origin, dest, chord_miles, base_costing
             )
-            if long_routes:
-                return long_routes
 
         data = _valhalla_post(
             client,

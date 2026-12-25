@@ -17,9 +17,9 @@ Missing or out-of-horizon data returns None -> classified as "Unknown", never "L
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import time
 import httpx
 from django.core.cache import cache
 
@@ -27,7 +27,7 @@ from routing.risk_engine import evaluate_checkpoint_weather
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 USER_AGENT = "SpotterWeatherTruckRouting/1.0"
-BATCH_SIZE = 70
+BATCH_SIZE = 90
 
 
 class WeatherError(Exception):
@@ -41,36 +41,57 @@ def _parse_utc_hour(iso_str: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def _coord_key(lat: float, lon: float) -> tuple[float, float]:
-    return (round(float(lat), 2), round(float(lon), 2))
+def weather_grid_key(lat: float, lon: float, step_deg: float = 0.1) -> tuple[float, float]:
+    """
+    Snap coordinate to a weather-model grid cell (`0.1 deg` ~6.9 mi default, or `0.2 deg`
+    ~13.8 mi for ultra-dense coast-to-coast 10-mi requests to stay well inside Open-Meteo quotas).
+    """
+    inv = round(1.0 / step_deg)
+    return (round(round(float(lat) * inv) / inv, 2), round(round(float(lon) * inv) / inv, 2))
+
+
+def choose_grid_step(point_count: int) -> float:
+    if point_count > 450:
+        return 0.3  # ~21 mi synoptic cell (matches global NWP resolution on 3,000-mi 10-mi trips)
+    if point_count > 180:
+        return 0.2
+    return 0.1
 
 
 def _fetch_open_meteo_chunk(
-    coords: list[tuple[float, float]], forecast_days: int = 6
+    coords: list[tuple[float, float]], forecast_days: int = 4
 ) -> list[dict]:
-    lats = ",".join(f"{lat:.4f}" for lat, _ in coords)
-    lons = ",".join(f"{lon:.4f}" for _, lon in coords)
+    lats = ",".join(f"{lat:.3f}" for lat, _ in coords)
+    lons = ",".join(f"{lon:.3f}" for _, lon in coords)
     cache_key = "om:" + hashlib.sha256(f"{forecast_days}|{lats}|{lons}".encode()).hexdigest()[:24]
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
 
-    with httpx.Client(timeout=20.0, headers={"User-Agent": USER_AGENT}) as client:
-        resp = client.get(
-            OPEN_METEO_URL,
-            params={
-                "latitude": lats,
-                "longitude": lons,
-                "hourly": "wind_speed_10m,wind_gusts_10m,rain,snowfall,weather_code",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "timezone": "UTC",
-                "forecast_days": forecast_days,
-            },
-        )
-        if resp.status_code != 200:
+    payload = None
+    with httpx.Client(timeout=25.0, headers={"User-Agent": USER_AGENT}) as client:
+        for attempt in range(4):
+            resp = client.get(
+                OPEN_METEO_URL,
+                params={
+                    "latitude": lats,
+                    "longitude": lons,
+                    "hourly": "wind_speed_10m,wind_gusts_10m,rain,snowfall,weather_code",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "timezone": "UTC",
+                    "forecast_days": forecast_days,
+                },
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                break
+            if resp.status_code in (429, 502, 503, 504) and attempt < 3:
+                retry_after = resp.headers.get("Retry-After")
+                delay = float(retry_after) if (retry_after and retry_after.isdigit()) else (2.5 * (attempt + 1))
+                time.sleep(min(10.0, delay))
+                continue
             raise WeatherError(f"Open-Meteo returned HTTP {resp.status_code}")
-        payload = resp.json()
 
     items = payload if isinstance(payload, list) else [payload]
     if len(items) != len(coords):
@@ -117,13 +138,14 @@ def _fetch_open_meteo_chunk(
 
 
 def fetch_forecasts_for_points(
-    points: list[tuple[float, float]], forecast_days: int = 6
+    points: list[tuple[float, float]], forecast_days: int = 4, step_deg: float | None = None
 ) -> dict[tuple[float, float], dict]:
-    """Fetch hourly forecasts for unique coordinate buckets in minimal batched calls."""
+    """Fetch hourly forecasts for unique weather-grid cells sequentially with polite pacing."""
+    step = step_deg if step_deg is not None else choose_grid_step(len(points))
     unique_keys: list[tuple[float, float]] = []
     seen: set[tuple[float, float]] = set()
     for lat, lon in points:
-        k = _coord_key(lat, lon)
+        k = weather_grid_key(lat, lon, step)
         if k not in seen:
             seen.add(k)
             unique_keys.append(k)
@@ -134,18 +156,12 @@ def fetch_forecasts_for_points(
     chunks = [unique_keys[i : i + BATCH_SIZE] for i in range(0, len(unique_keys), BATCH_SIZE)]
     results_map: dict[tuple[float, float], dict] = {}
 
-    if len(chunks) == 1:
-        chunk_data = _fetch_open_meteo_chunk(chunks[0], forecast_days=forecast_days)
-        for k, val in zip(chunks[0], chunk_data):
+    for idx, ch in enumerate(chunks):
+        chunk_data = _fetch_open_meteo_chunk(ch, forecast_days=forecast_days)
+        for k, val in zip(ch, chunk_data):
             results_map[k] = val
-        return results_map
-
-    with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
-        futures = [(ch, pool.submit(_fetch_open_meteo_chunk, ch, forecast_days)) for ch in chunks]
-        for ch, fut in futures:
-            chunk_data = fut.result()
-            for k, val in zip(ch, chunk_data):
-                results_map[k] = val
+        if idx + 1 < len(chunks):
+            time.sleep(0.2)
 
     return results_map
 
@@ -170,7 +186,6 @@ def lookup_eta_weather(
 
     first, last = times[0], times[-1]
 
-    # 1. Instantaneous wind index (nearest hour within +/- 30 min)
     wind_hours = (target_utc - first).total_seconds() / 3600.0
     wind_idx = int(round(wind_hours))
     if wind_idx < 0 or wind_idx >= len(times):
@@ -178,8 +193,6 @@ def lookup_eta_weather(
     if abs((times[wind_idx] - target_utc).total_seconds()) > 2100:
         return None
 
-    # 2. Preceding-hour sum index for rain & snowfall:
-    #    Open-Meteo timestamp H+1 stores accumulation for [H, H+1).
     hour_floor = target_utc.replace(minute=0, second=0, microsecond=0)
     if is_destination and target_utc == hour_floor:
         precip_time = hour_floor
@@ -214,6 +227,8 @@ def build_corridor_heatmap(
     forecast_map: dict[tuple[float, float], dict],
     departure_utc: datetime,
     load_weight_lb: float,
+    step_deg: float = 0.1,
+    forecast_days: int = 4,
     max_points: int = 75,
 ) -> dict:
     """
@@ -233,7 +248,7 @@ def build_corridor_heatmap(
     def add_pt(lat: float, lon: float) -> None:
         if len(corridor_pts) >= max_points:
             return
-        k = _coord_key(lat, lon)
+        k = weather_grid_key(lat, lon, step_deg)
         if k not in seen_grid:
             seen_grid.add(k)
             corridor_pts.append(k)
@@ -248,13 +263,15 @@ def build_corridor_heatmap(
 
     missing = [pt for pt in corridor_pts if pt not in forecast_map]
     if missing:
-        forecast_map.update(fetch_forecasts_for_points(missing, forecast_days=6))
+        forecast_map.update(
+            fetch_forecasts_for_points(missing, forecast_days=forecast_days, step_deg=step_deg)
+        )
 
     valid_pts = [pt for pt in corridor_pts if pt in forecast_map]
     level_weights = {0: 0.08, 1: 0.35, 2: 0.62, 3: 0.85, 4: 1.0}
 
     hours: list[dict] = []
-    for h in range(49):  # 0 to 48 hours from departure
+    for h in range(49):
         target = anchor_hour + timedelta(hours=h)
         cells: list[list] = []
         for pt in valid_pts:
