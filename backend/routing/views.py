@@ -4,8 +4,9 @@ REST API views for Spotter Weather-Aware Truck Routing.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import math
+from datetime import UTC, datetime, timedelta
+
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -38,7 +39,7 @@ class HealthView(APIView):
             {
                 "status": "ok",
                 "service": "spotter-weather-truck-routing",
-                "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "timestamp_utc": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             }
         )
 
@@ -103,17 +104,14 @@ class AnalyzeRoutesView(APIView):
             )
 
         dep_str = data.get("departure_time")
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
         if not dep_str:
             dep_utc = now_utc
         else:
             try:
                 normalized = str(dep_str).replace("Z", "+00:00")
                 dep_utc = datetime.fromisoformat(normalized)
-                if dep_utc.tzinfo is None:
-                    dep_utc = dep_utc.replace(tzinfo=timezone.utc)
-                else:
-                    dep_utc = dep_utc.astimezone(timezone.utc)
+                dep_utc = dep_utc.replace(tzinfo=UTC) if dep_utc.tzinfo is None else dep_utc.astimezone(UTC)
             except ValueError:
                 return Response(
                     {"error": "Invalid departure_time format. Use ISO 8601."},
@@ -166,13 +164,12 @@ class AnalyzeRoutesView(APIView):
             rt["checkpoints"] = cps
             for cp in cps:
                 all_cp_coords.append((cp["lat"], cp["lon"]))
-                eta_dt = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
-                if eta_dt + timedelta(hours=25) > max_eta_utc:
-                    max_eta_utc = eta_dt + timedelta(hours=25)
+                eta_dt = datetime.fromisoformat(cp["eta_utc"])
+                max_eta_utc = max(max_eta_utc, eta_dt + timedelta(hours=25))
 
         # Request only as many forecast days as needed (3..7) to stay polite on Open-Meteo rate limits
         utc_midnight = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-        needed_days = int(math.ceil((max_eta_utc - utc_midnight).total_seconds() / 86400.0)) + 1
+        needed_days = math.ceil((max_eta_utc - utc_midnight).total_seconds() / 86400.0) + 1
         forecast_days = max(3, min(7, needed_days))
         grid_step = choose_grid_step(len(all_cp_coords))
 
@@ -195,7 +192,7 @@ class AnalyzeRoutesView(APIView):
             for cp in rt["checkpoints"]:
                 k = weather_grid_key(cp["lat"], cp["lon"], grid_step)
                 fc = forecast_map.get(k)
-                eta_dt = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
+                eta_dt = datetime.fromisoformat(cp["eta_utc"])
                 wx = (
                     lookup_eta_weather(
                         fc, eta_dt, is_destination=bool(cp.get("is_destination"))
@@ -289,9 +286,9 @@ class AnalyzeRoutesView(APIView):
         # 6. Rank routes strictly and build explanation
         ranking = rank_and_explain_routes(evaluated_routes)
 
-        # 7. Evaluate "Best time to leave" across +0h..+24h reusing cached forecast_map
+        # 7. Evaluate "Best time to leave" across +0h..+48h reusing cached forecast_map
         window_results: list[dict] = []
-        for offset_h in (0, 3, 6, 12, 18, 24):
+        for offset_h in (0, 3, 6, 12, 18, 24, 36, 48):
             cand_dep = dep_utc + timedelta(hours=offset_h)
             if cand_dep > now_utc + timedelta(hours=72):
                 continue
@@ -302,7 +299,7 @@ class AnalyzeRoutesView(APIView):
                 for cp in rt["checkpoints"]:
                     k = weather_grid_key(cp["lat"], cp["lon"], grid_step)
                     fc = forecast_map.get(k)
-                    base_eta = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
+                    base_eta = datetime.fromisoformat(cp["eta_utc"])
                     shifted_eta = base_eta + timedelta(hours=offset_h)
                     wx = (
                         lookup_eta_weather(

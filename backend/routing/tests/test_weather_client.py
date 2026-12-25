@@ -1,5 +1,6 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
+
 import pytest
 from django.core.cache import cache
 
@@ -16,7 +17,7 @@ def test_lookup_eta_weather_instant_wind_vs_preceding_hour_precip():
     # Forecast timestamps 12:00Z, 13:00Z, 14:00Z, 15:00Z
     # At 14:00Z: instant wind=14.0 mph; rain=0.14 in (fell 13:00->14:00)
     # At 15:00Z: instant wind=25.0 mph; rain=0.80 in (fell 14:00->15:00)
-    base = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
     fc = {
         "times": [base + timedelta(hours=h) for h in range(4)],
         "wind": [10.0, 12.0, 14.0, 25.0],
@@ -28,7 +29,7 @@ def test_lookup_eta_weather_instant_wind_vs_preceding_hour_precip():
     # Checkpoint ETA at 14:20 UTC:
     # - nearest instant wind is 14:00Z (14.0 mph)
     # - rain during [14:00, 15:00) is Open-Meteo's preceding-hour sum at 15:00Z (0.80 in/hr)
-    eta = datetime(2026, 12, 26, 14, 20, tzinfo=timezone.utc)
+    eta = datetime(2026, 12, 26, 14, 20, tzinfo=UTC)
     wx = lookup_eta_weather(fc, eta, is_destination=False)
     assert wx is not None
     assert wx["wind_mph"] == 14.0
@@ -38,7 +39,7 @@ def test_lookup_eta_weather_instant_wind_vs_preceding_hour_precip():
 
 
 def test_lookup_eta_weather_returns_none_beyond_horizon():
-    now_hr = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    now_hr = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
     fc = {
         "times": [now_hr + timedelta(hours=h) for h in range(49)],
         "wind": [12.0] * 49,
@@ -52,7 +53,7 @@ def test_lookup_eta_weather_returns_none_beyond_horizon():
 
 
 def test_nws_grid_parser_units_rates_and_snow_separation():
-    now_hr = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    now_hr = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     vt0 = now_hr.isoformat()
 
     # Wind 48.28 km/h = ~30.0 mph; QPF 12.7 mm over PT2H (~0.25 in/hr water);
@@ -78,7 +79,7 @@ def test_nws_grid_parser_units_rates_and_snow_separation():
 
 def test_open_meteo_429_falls_back_to_nws_and_double_outage_raises():
     cache.clear()
-    now_hr = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    now_hr = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     fake_nws_fc = {
         "times": [now_hr + timedelta(hours=h) for h in range(72)],
         "wind": [18.0] * 72,
@@ -100,6 +101,6 @@ def test_open_meteo_429_falls_back_to_nws_and_double_outage_raises():
     with (
         patch("routing.adapters.weather_adapter._fetch_open_meteo_chunk", side_effect=WeatherError("Open-Meteo returned HTTP 429")),
         patch("routing.adapters.weather_adapter._fetch_nws_forecasts", side_effect=WeatherError("NWS down")),
+        pytest.raises(WeatherError),
     ):
-        with pytest.raises(WeatherError):
-            fetch_forecasts_for_points([(39.1, -120.2)], forecast_days=4, step_deg=0.1)
+        fetch_forecasts_for_points([(39.1, -120.2)], forecast_days=4, step_deg=0.1)

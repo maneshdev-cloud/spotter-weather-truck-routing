@@ -60,6 +60,10 @@ CACHES = {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
         "LOCATION": "spotter-route-cache",
         "TIMEOUT": 600,
+        "OPTIONS": {
+            "MAX_ENTRIES": 5000,
+            "CULL_FREQUENCY": 3,
+        },
     }
 }
 
@@ -67,4 +71,10 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": [],
     "UNAUTHENTICATED_USER": None,
+    "DEFAULT_THROTTLE_CLASSES": (
+        ["rest_framework.throttling.AnonRateThrottle"] if not DEBUG else []
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": os.environ.get("API_RATE_LIMIT", "60/minute"),
+    },
 }

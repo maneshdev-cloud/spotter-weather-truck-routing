@@ -22,6 +22,15 @@ export const RISK_LABELS: Record<number, string> = {
   4: 'No Travel',
 };
 
+export const RISK_BADGES: Record<number, string> = {
+  [-1]: '?',
+  0: '',
+  1: 'M',
+  2: 'H',
+  3: 'S',
+  4: '!',
+};
+
 export function formatDuration(minutes: number): string {
   const total = Math.round(minutes);
   const hrs = Math.floor(total / 60);
@@ -37,6 +46,7 @@ export function formatLocalTime(isoUtc: string): string {
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    timeZoneName: 'short',
   });
 }
 

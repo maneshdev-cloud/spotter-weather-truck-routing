@@ -44,13 +44,13 @@ export function HeatmapSlider({
   return (
     <div className="floating-dock">
       <div className="dock-top">
-        <div className="legend-row">
+        <div className="legend-row" aria-label="Risk legend with colors and text markers">
           <span className="legend-item"><i style={{ background: '#16a34a' }} /> Low</span>
-          <span className="legend-item"><i style={{ background: '#eab308' }} /> Moderate</span>
-          <span className="legend-item"><i style={{ background: '#f97316' }} /> High</span>
-          <span className="legend-item"><i style={{ background: '#dc2626' }} /> Severe</span>
-          <span className="legend-item"><i style={{ background: '#7f1d1d', border: '1px dashed #fecaca' }} /> No Travel</span>
-          <span className="legend-item"><i style={{ background: '#94a3b8' }} /> Unknown</span>
+          <span className="legend-item"><i style={{ background: '#eab308' }}>M</i> Moderate</span>
+          <span className="legend-item"><i style={{ background: '#f97316' }}>H</i> High</span>
+          <span className="legend-item"><i style={{ background: '#dc2626' }}>S</i> Severe</span>
+          <span className="legend-item"><i style={{ background: '#7f1d1d', border: '1px dashed #fecaca' }}>!</i> No Travel</span>
+          <span className="legend-item"><i style={{ background: '#94a3b8' }}>?</i> Unknown</span>
         </div>
         <div className="layer-toggles">
           <label><input type="checkbox" checked={showHeatmap} onChange={onToggleHeatmap} /> Heatmap</label>
@@ -86,6 +86,15 @@ export function HeatmapSlider({
           </div>
         </div>
       )}
+
+      <div className="dock-attribution">
+        Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> &amp;{' '}
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> ·
+        Truck routes: Valhalla (FOSSGIS) ·
+        Weather: <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> &amp;{' '}
+        <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> ·
+        Geocode: <a href="https://photon.komoot.io" target="_blank" rel="noreferrer">Photon</a>
+      </div>
     </div>
   );
 }

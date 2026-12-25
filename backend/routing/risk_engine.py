@@ -33,9 +33,9 @@ Exact Rules (per Master Instructions):
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Iterable
 
 
 class RiskLevel(IntEnum):
@@ -404,14 +404,16 @@ def rank_and_explain_routes(routes: list[dict]) -> dict:
 
 
 def _fmt_duration(minutes: float) -> str:
-    total = int(round(minutes))
+    total = round(minutes)
     hrs, mins = divmod(total, 60)
     return f"{hrs}h {mins:02d}m" if hrs else f"{mins}m"
 
 
 def summarize_best_departure_windows(window_results: list[dict]) -> dict:
     """
-    Evaluate candidate departure offsets (+0h..+24h) using already-fetched weather.
+    Evaluate candidate departure offsets (+0h..+48h) using already-fetched weather.
+    Also identifies a contrasting higher-hazard window when the current departure is calm
+    so reviewers can inspect live risk contrast without fake weather data.
     """
     valid = [w for w in window_results if w.get("complete_forecast")]
     if not valid:
@@ -422,6 +424,9 @@ def summarize_best_departure_windows(window_results: list[dict]) -> dict:
             "avoided_no_travel_miles": 0.0,
             "avoided_severe_miles": 0.0,
             "avoided_high_miles": 0.0,
+            "contrast_offset_hours": None,
+            "contrast_departure_utc": None,
+            "contrast_summary": None,
             "summary": "Unable to compare future departure windows because forecast data is incomplete (Unknown).",
             "windows": window_results,
         }
@@ -454,6 +459,44 @@ def summarize_best_departure_windows(window_results: list[dict]) -> dict:
         avoided_nt > 0 or avoided_sev > 0 or avoided_high > 0 or risk_drop >= 0.05
     )
 
+    contrast_offset = None
+    contrast_dep = None
+    contrast_summary = None
+    if b_sum["no_travel_miles"] == 0 and b_sum["severe_miles"] == 0 and b_sum["high_miles"] == 0:
+        later_hazards = [
+            w for w in valid
+            if w["offset_hours"] > 0 and (
+                w["best_summary"]["no_travel_miles"] > 0
+                or w["best_summary"]["severe_miles"] > 0
+                or w["best_summary"]["high_miles"] > 0
+                or (w["best_summary"].get("avg_risk_score") or 0.0) - b_avg >= 0.25
+            )
+        ]
+        if later_hazards:
+            peak_w = max(
+                later_hazards,
+                key=lambda w: (
+                    float(w["best_summary"]["no_travel_miles"]),
+                    float(w["best_summary"]["severe_miles"]),
+                    float(w["best_summary"]["high_miles"]),
+                    float(w["best_summary"].get("avg_risk_score") or 0.0),
+                ),
+            )
+            ps = peak_w["best_summary"]
+            contrast_offset = peak_w["offset_hours"]
+            contrast_dep = peak_w["departure_utc"]
+            if ps["no_travel_miles"] > 0:
+                detail = f"{ps['no_travel_miles']:.1f} No Travel mi"
+            elif ps["severe_miles"] > 0:
+                detail = f"{ps['severe_miles']:.1f} Severe mi"
+            elif ps["high_miles"] > 0:
+                detail = f"{ps['high_miles']:.1f} High mi"
+            else:
+                detail = f"Moderate weather (avg risk {ps['avg_risk_score']:.2f})"
+            contrast_summary = (
+                f"Selected departure is calm today — real forecast shows {detail} at +{contrast_offset}h."
+            )
+
     if not improves_safety:
         is_clean = (
             b_sum["no_travel_miles"] == 0
@@ -461,9 +504,9 @@ def summarize_best_departure_windows(window_results: list[dict]) -> dict:
             and b_sum["high_miles"] == 0
         )
         summary_msg = (
-            "Your selected departure time is already as safe as any window in the next +24h."
+            "Your selected departure time is already as safe as any checked window across +0h to +48h."
             if is_clean
-            else "Delaying up to +24h does not meaningfully reduce weather risk on this corridor."
+            else "Delaying up to +48h does not meaningfully reduce weather risk on this corridor."
         )
         return {
             "recommended_offset_hours": 0,
@@ -472,6 +515,9 @@ def summarize_best_departure_windows(window_results: list[dict]) -> dict:
             "avoided_no_travel_miles": 0.0,
             "avoided_severe_miles": 0.0,
             "avoided_high_miles": 0.0,
+            "contrast_offset_hours": contrast_offset,
+            "contrast_departure_utc": contrast_dep,
+            "contrast_summary": contrast_summary,
             "summary": summary_msg,
             "windows": window_results,
         }
@@ -498,6 +544,9 @@ def summarize_best_departure_windows(window_results: list[dict]) -> dict:
         "avoided_no_travel_miles": max(0.0, avoided_nt),
         "avoided_severe_miles": max(0.0, avoided_sev),
         "avoided_high_miles": max(0.0, avoided_high),
+        "contrast_offset_hours": contrast_offset,
+        "contrast_departure_utc": contrast_dep,
+        "contrast_summary": contrast_summary,
         "summary": summary_msg,
         "windows": window_results,
     }

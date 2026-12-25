@@ -80,7 +80,7 @@ export function RouteComparison({
           <div className="best-time-head">
             <div className="panel-title-inline">
               <Clock size={14} />
-              <span>Best Time to Leave (+0h to +24h check)</span>
+              <span>Best Time to Leave (+0h to +48h check)</span>
             </div>
             {bestDep.improves_safety && bestDep.recommended_departure_utc && (
               <button
@@ -93,6 +93,18 @@ export function RouteComparison({
             )}
           </div>
           <p className="best-time-summary">{bestDep.summary}</p>
+          {bestDep.contrast_summary && bestDep.contrast_departure_utc && (
+            <div className="contrast-bar">
+              <span>{bestDep.contrast_summary}</span>
+              <button
+                type="button"
+                className="contrast-btn"
+                onClick={() => onApplyDeparture(bestDep.contrast_departure_utc!)}
+              >
+                Preview +{bestDep.contrast_offset_hours}h
+              </button>
+            </div>
+          )}
           <div className="window-chips">
             {bestDep.windows.map((w) => {
               const s = w.best_summary;

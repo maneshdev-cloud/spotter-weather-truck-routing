@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   BookOpen,
+  CheckCircle2,
   ListChecks,
   Loader2,
   Map as MapIcon,
   Navigation,
+  ShieldAlert,
   Truck,
 } from 'lucide-react';
 import { analyzeRoutes, waitForBackendWakeup } from './api';
@@ -17,6 +20,16 @@ import type { AnalyzeResponse, Checkpoint } from './types';
 import { toLocalDateTimeInputValue } from './utils';
 
 const PRESETS = [
+  {
+    label: 'Cleveland → Buffalo (Lake Erie Wind)',
+    origin: 'Cleveland, OH',
+    originLat: 41.4993,
+    originLon: -81.6944,
+    destination: 'Buffalo, NY',
+    destLat: 42.8864,
+    destLon: -78.8784,
+    load: 42000,
+  },
   {
     label: 'Sacramento → Reno (Mountain Snow)',
     origin: 'Sacramento, CA',
@@ -50,21 +63,21 @@ const PRESETS = [
 ];
 
 export function App() {
-  const [originText, setOriginText] = useState('Sacramento, CA');
+  const [originText, setOriginText] = useState('Cleveland, OH');
   const [originCoords, setOriginCoords] = useState<{ lat: number; lon: number } | null>({
-    lat: 38.5816,
-    lon: -121.4944,
+    lat: 41.4993,
+    lon: -81.6944,
   });
-  const [destText, setDestText] = useState('Reno, NV');
+  const [destText, setDestText] = useState('Buffalo, NY');
   const [destCoords, setDestCoords] = useState<{ lat: number; lon: number } | null>({
-    lat: 39.5296,
-    lon: -119.8138,
+    lat: 42.8864,
+    lon: -78.8784,
   });
 
   const [departureLocal, setDepartureLocal] = useState(() =>
     toLocalDateTimeInputValue(new Date())
   );
-  const [loadWeight, setLoadWeight] = useState<string>('36000');
+  const [loadWeight, setLoadWeight] = useState<string>('42000');
   const [spacing, setSpacing] = useState<10 | 25 | 50>(25);
 
   const [backendWaking, setBackendWaking] = useState(false);
@@ -422,6 +435,36 @@ export function App() {
       </aside>
 
       <main className={`map-pane ${mobileTab === 'routes' ? 'mobile-hidden' : ''}`}>
+        {analysis && analysis.routes.length > 0 && (
+          <div
+            className={`desktop-verdict-float ${
+              analysis.all_routes_no_travel
+                ? 'verdict-danger'
+                : analysis.recommended_has_unknown
+                ? 'verdict-warn'
+                : 'verdict-safe'
+            }`}
+          >
+            <div className="verdict-head">
+              {analysis.all_routes_no_travel ? (
+                <ShieldAlert size={16} />
+              ) : analysis.recommended_has_unknown ? (
+                <AlertTriangle size={16} />
+              ) : (
+                <CheckCircle2 size={16} />
+              )}
+              <span>
+                {analysis.all_routes_no_travel
+                  ? `Do not depart — Least Bad: ${analysis.routes[0]?.name}`
+                  : analysis.recommended_has_unknown
+                  ? `Incomplete Forecast (Unknown Data): ${analysis.routes[0]?.name}`
+                  : `Recommended: ${analysis.routes[0]?.name}`}
+              </span>
+              <span className="float-decider">{analysis.deciding_rule}</span>
+            </div>
+            <p className="verdict-text">{analysis.explanation}</p>
+          </div>
+        )}
         <MapView
           analysis={analysis}
           selectedRouteId={selectedRouteId}

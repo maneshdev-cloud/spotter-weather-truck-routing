@@ -94,6 +94,9 @@ export interface BestDepartureRecommendation {
   avoided_no_travel_miles?: number;
   avoided_severe_miles?: number;
   avoided_high_miles?: number;
+  contrast_offset_hours?: number | null;
+  contrast_departure_utc?: string | null;
+  contrast_summary?: string | null;
   summary: string;
   windows: DepartureWindowOption[];
 }

@@ -5,7 +5,7 @@ Route geometry decoding, distance calculation, checkpoint sampling, and ETA esti
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from routing.risk_engine import compute_segment_miles
 
@@ -67,9 +67,9 @@ def build_checkpoints(
         return []
 
     if departure_utc.tzinfo is None:
-        departure_utc = departure_utc.replace(tzinfo=timezone.utc)
+        departure_utc = departure_utc.replace(tzinfo=UTC)
     else:
-        departure_utc = departure_utc.astimezone(timezone.utc)
+        departure_utc = departure_utc.astimezone(UTC)
 
     cum_raw = [0.0]
     for i in range(1, len(coords_lat_lon)):
@@ -161,7 +161,7 @@ def simplify_geojson_line(
         return [[round(lon, 5), round(lat, 5)] for lat, lon in coords_lat_lon]
 
     step = (n - 1) / (max_points - 1)
-    indices = [int(round(i * step)) for i in range(max_points - 1)] + [n - 1]
+    indices = [round(i * step) for i in range(max_points - 1)] + [n - 1]
     return [[round(coords_lat_lon[i][1], 5), round(coords_lat_lon[i][0], 5)] for i in indices]
 
 

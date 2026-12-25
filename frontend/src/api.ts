@@ -74,8 +74,15 @@ export async function analyzeRoutes(
         continue;
       }
       const data = await res.json().catch(() => ({}));
+      if (res.status === 429) {
+        throw new Error(
+          'Rate limit reached due to concurrent traffic. Please wait a few seconds and retry.'
+        );
+      }
       if (!res.ok) {
-        throw new Error(data.error || `Request failed with status ${res.status}`);
+        throw new Error(
+          data.error || data.detail || `Request failed with status ${res.status}`
+        );
       }
       onWaking?.(false);
       return data as AnalyzeResponse;

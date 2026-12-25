@@ -18,9 +18,11 @@ NEVER passes off car routes as truck routes:
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import os
 import time
+
 import httpx
 from django.core.cache import cache
 
@@ -49,16 +51,17 @@ def _is_duplicate_route(candidate: dict, existing: list[dict]) -> bool:
     c_mid = candidate["midpoint"]
     c_dist = candidate["distance_miles"]
     for ex in existing:
+        min_dist = min(c_dist, ex["distance_miles"])
         dist_diff = abs(c_dist - ex["distance_miles"])
         mid_diff = haversine_miles(c_mid, ex["midpoint"])
-        if dist_diff < 2.0 and mid_diff < 3.0:
+        if dist_diff < max(2.0, min_dist * 0.015) and mid_diff < max(3.0, min_dist * 0.02):
             return True
     return False
 
 
 def _gross_weight_kg(load_weight_lb: float) -> tuple[int, float]:
     gross_lb = min(80000.0, 35000.0 + max(0.0, float(load_weight_lb)))
-    gross_kg = int(round(gross_lb * 0.453592))
+    gross_kg = round(gross_lb * 0.453592)
     gross_tons = round(gross_kg / 1000.0, 2)
     return gross_kg, gross_tons
 
@@ -125,7 +128,13 @@ def _valhalla_post(client: httpx.Client, payload: dict) -> dict | None:
             resp = client.post(VALHALLA_URL, json=payload)
             if resp.status_code == 200:
                 return resp.json()
-            if resp.status_code in (429, 502, 503, 504) and attempt == 0:
+            if resp.status_code == 429:
+                cache.set("valhalla:rate_limited", True, timeout=20)
+                if attempt == 0:
+                    time.sleep(0.8)
+                    continue
+                return None
+            if resp.status_code in (502, 503, 504) and attempt == 0:
                 time.sleep(0.8)
                 continue
             return None
@@ -194,7 +203,7 @@ def _route_valhalla_hops(
     total_mi = 0.0
     total_sec = 0.0
 
-    for a, b in zip(waypoints[:-1], waypoints[1:]):
+    for a, b in itertools.pairwise(waypoints):
         payload: dict = {
             "locations": [
                 {"lat": a[0], "lon": a[1], "radius": 35000},
@@ -298,7 +307,7 @@ def _has_absurd_backtrack(
         samples.append(coords[-1])
     projs = [(p[0] - origin[0]) * ux + (p[1] - origin[1]) * uy for p in samples]
     # Allow small local highway ramps (~8% of axis), reject real reverse loops
-    return any(b < a - 0.12 * axis_len for a, b in zip(projs, projs[1:]))
+    return any(b < a - 0.12 * axis_len for a, b in itertools.pairwise(projs))
 
 
 def _fetch_valhalla_long_corridors(
@@ -312,7 +321,7 @@ def _fetch_valhalla_long_corridors(
     When chord > ~780 mi (exceeding Valhalla FOSSGIS's 1,500 km single-path limit),
     split into truck-routed hops along the great-circle arc and two mild lateral corridors.
     """
-    num_hops = max(2, min(4, int(math.ceil(chord_miles / 750.0))))
+    num_hops = max(2, min(4, math.ceil(chord_miles / 750.0)))
     dlat = dest[0] - origin[0]
     dlon = dest[1] - origin[1]
     chord_deg = math.hypot(dlat, dlon) or 1.0
@@ -470,6 +479,10 @@ def fetch_three_truck_routes(
         routes = _fetch_valhalla_truck_routes(origin, dest, load_weight_lb)
 
     if not routes:
+        if cache.get("valhalla:rate_limited"):
+            raise RoutingError(
+                "Public truck routing service (Valhalla FOSSGIS) is temporarily rate-limited. Please wait 15 seconds and retry."
+            )
         raise RoutingError(
             "No drivable commercial truck route could be found between these locations, or the truck routing service is temporarily unavailable."
         )

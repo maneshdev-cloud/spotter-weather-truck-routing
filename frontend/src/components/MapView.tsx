@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { AnalyzeResponse, Checkpoint } from '../types';
-import { RISK_COLORS, formatLocalTime, formatUtcTime } from '../utils';
+import { RISK_BADGES, RISK_COLORS, formatLocalTime, formatUtcTime } from '../utils';
 
 interface Props {
   analysis: AnalyzeResponse | null;
@@ -70,7 +70,7 @@ export function MapView({
       style: OPENFREEMAP_STYLE,
       center: [-98.5, 39.5],
       zoom: 3.7,
-      attributionControl: { compact: true },
+      attributionControl: false,
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
@@ -196,7 +196,7 @@ export function MapView({
         },
       });
 
-      // 4. Checkpoint markers
+      // 4. Checkpoint markers + colorblind-safe symbol badges (M, H, S, !, ?)
       map.addLayer({
         id: 'checkpoints-layer',
         type: 'circle',
@@ -205,9 +205,12 @@ export function MapView({
           'circle-radius': [
             'match',
             ['get', 'risk_level'],
-            4, 8,
-            3, 6.5,
-            5.2,
+            4, 9,
+            3, 7.5,
+            2, 7,
+            1, 6.5,
+            -1, 7,
+            5,
           ],
           'circle-color': [
             'match',
@@ -217,7 +220,7 @@ export function MapView({
             2, RISK_COLORS[2],
             3, RISK_COLORS[3],
             4, RISK_COLORS[4],
-            '#94a3b8',
+            '#64748b',
           ],
           'circle-stroke-width': [
             'match',
@@ -232,6 +235,19 @@ export function MapView({
             '#ffffff',
           ],
         },
+      });
+      map.addLayer({
+        id: 'checkpoints-badge-layer',
+        type: 'symbol',
+        source: 'checkpoints-src',
+        filter: ['!=', ['get', 'risk_badge'], ''],
+        layout: {
+          'text-field': ['get', 'risk_badge'],
+          'text-size': 9.5,
+          'text-font': ['Noto Sans Bold'],
+          'text-allow-overlap': true,
+        },
+        paint: { 'text-color': '#ffffff' },
       });
 
       // 5. Origin & Destination pins
@@ -392,6 +408,7 @@ export function MapView({
           mile_marker: cp.mile_marker,
           segment_miles: cp.segment_miles,
           risk_level: cp.risk_level ?? -1,
+          risk_badge: RISK_BADGES[cp.risk_level ?? -1] || '',
           risk_label: cp.risk_label,
           wind_mph: cp.wind_mph,
           rain_in_hr: cp.rain_in_hr,
@@ -437,7 +454,7 @@ export function MapView({
       }
     }
     if (!bounds.isEmpty()) {
-      map.fitBounds(bounds, { padding: { top: 75, bottom: 145, left: 65, right: 75 }, duration: 700 });
+      map.fitBounds(bounds, { padding: { top: 110, bottom: 165, left: 65, right: 75 }, duration: 700 });
     }
   }, [analysis, selectedRouteId]);
 
@@ -463,6 +480,7 @@ export function MapView({
     setVis('active-segments-layer', showRoutes);
     setVis('no-travel-dash-layer', showRoutes);
     setVis('checkpoints-layer', showCheckpoints);
+    setVis('checkpoints-badge-layer', showCheckpoints);
   }, [showHeatmap, showRoutes, showCheckpoints]);
 
   // Center on checkpoint clicked from sidebar table

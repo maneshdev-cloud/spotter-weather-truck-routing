@@ -17,12 +17,14 @@ Missing or out-of-horizon data returns None -> classified as "Unknown", never "L
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+import contextlib
 import hashlib
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
 import httpx
 from django.core.cache import cache
 
@@ -46,8 +48,8 @@ class WeatherError(Exception):
 def _parse_utc_hour(iso_str: str) -> datetime:
     dt = datetime.fromisoformat(iso_str)
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def weather_grid_key(lat: float, lon: float, step_deg: float = 0.1) -> tuple[float, float]:
@@ -197,13 +199,13 @@ def _nws_temp_to_c(val: float, uom: str | None) -> float:
 
 def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
     """Convert NOAA NWS forecastGridData into canonical UTC hourly arrays."""
-    now_hr = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    now_hr = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     base_hr = now_hr - timedelta(hours=2)
     horizon = max(120, forecast_days * 24 + 12)
     times = [base_hr + timedelta(hours=i) for i in range(horizon)]
     idx_by_dt = {dt: i for i, dt in enumerate(times)}
 
-    def expand_series(layer_key: str, factor: float, is_accum: bool, temp_mode: bool = False) -> list[float | None]:
+    def expand_series(layer_key: str, is_accum: bool, temp_mode: bool = False) -> list[float | None]:
         arr: list[float | None] = [None] * len(times)
         layer = props.get(layer_key, {})
         uom = layer.get("uom")
@@ -220,7 +222,7 @@ def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
             s_str, d_str = vt.split("/", 1)
             s_dt = _parse_utc_hour(s_str).replace(minute=0, second=0, microsecond=0)
             dur_h = _parse_iso_duration_hours(d_str)
-            n_slots = max(1, int(round(dur_h)))
+            n_slots = max(1, round(dur_h))
             scalar = _nws_temp_to_c(float(val), uom) if temp_mode else (float(val) * conv_factor)
             if is_accum:
                 scalar = max(0.0, scalar / dur_h)
@@ -231,11 +233,11 @@ def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
                     arr[idx] = scalar
         return arr
 
-    winds = [round(v, 2) if v is not None else None for v in expand_series("windSpeed", 1.0, False)]
-    gusts = [round(v, 2) if v is not None else None for v in expand_series("windGust", 1.0, False)]
-    qpf = expand_series("quantitativePrecipitation", 1.0, True)
-    snow_raw = expand_series("snowfallAmount", 1.0, True)
-    temps = expand_series("temperature", 1.0, False, temp_mode=True)
+    winds = [round(v, 2) if v is not None else None for v in expand_series("windSpeed", False)]
+    gusts = [round(v, 2) if v is not None else None for v in expand_series("windGust", False)]
+    qpf = expand_series("quantitativePrecipitation", True)
+    snow_raw = expand_series("snowfallAmount", True)
+    temps = expand_series("temperature", False, temp_mode=True)
 
     rains: list[float | None] = [None] * len(times)
     snows: list[float | None] = [None] * len(times)
@@ -337,7 +339,7 @@ def _fetch_nws_worker_slice(
         for idx, ak in enumerate(anchors_slice):
             try:
                 fc = _fetch_single_nws_point(client, ak[0], ak[1], forecast_days)
-            except Exception as exc:
+            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 logger.warning("NWS worker exception at %s: %s", ak, exc)
                 fc = None
             if fc is not None:
@@ -417,7 +419,7 @@ def fetch_forecasts_for_points(
         try:
             for idx, ch in enumerate(chunks):
                 chunk_data = _fetch_open_meteo_chunk(ch, forecast_days=forecast_days)
-                for k, val in zip(ch, chunk_data):
+                for k, val in zip(ch, chunk_data, strict=False):
                     results_map[k] = val
                     cache.set(f"wx_cell:{forecast_days}:{k[0]:.2f}:{k[1]:.2f}", val, timeout=600)
                     fetched_om.append(k)
@@ -456,15 +458,12 @@ def lookup_eta_weather(
     if not times:
         return None
 
-    if target_utc.tzinfo is None:
-        target_utc = target_utc.replace(tzinfo=timezone.utc)
-    else:
-        target_utc = target_utc.astimezone(timezone.utc)
+    target_utc = target_utc.replace(tzinfo=UTC) if target_utc.tzinfo is None else target_utc.astimezone(UTC)
 
     first, last = times[0], times[-1]
 
     wind_hours = (target_utc - first).total_seconds() / 3600.0
-    wind_idx = int(round(wind_hours))
+    wind_idx = round(wind_hours)
     if wind_idx < 0 or wind_idx >= len(times):
         return None
     if abs((times[wind_idx] - target_utc).total_seconds()) > 2100:
@@ -478,7 +477,7 @@ def lookup_eta_weather(
 
     if precip_time < first or precip_time > last:
         return None
-    precip_idx = int(round((precip_time - first).total_seconds() / 3600.0))
+    precip_idx = round((precip_time - first).total_seconds() / 3600.0)
     if precip_idx < 0 or precip_idx >= len(times):
         return None
 
@@ -513,9 +512,9 @@ def build_corridor_heatmap(
     (hours +0h through +48h from departure), reusing already-fetched forecasts.
     """
     if departure_utc.tzinfo is None:
-        departure_utc = departure_utc.replace(tzinfo=timezone.utc)
+        departure_utc = departure_utc.replace(tzinfo=UTC)
     else:
-        departure_utc = departure_utc.astimezone(timezone.utc)
+        departure_utc = departure_utc.astimezone(UTC)
 
     anchor_hour = departure_utc.replace(minute=0, second=0, microsecond=0)
 
@@ -540,12 +539,10 @@ def build_corridor_heatmap(
 
     missing = [pt for pt in corridor_pts if pt not in forecast_map]
     if missing:
-        try:
+        with contextlib.suppress(WeatherError):
             forecast_map.update(
                 fetch_forecasts_for_points(missing, forecast_days=forecast_days, step_deg=step_deg)
             )
-        except WeatherError:
-            pass
 
     valid_pts = [pt for pt in corridor_pts if pt in forecast_map]
     level_weights = {0: 0.08, 1: 0.35, 2: 0.62, 3: 0.85, 4: 1.0}

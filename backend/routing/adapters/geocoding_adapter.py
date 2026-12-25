@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
+
 import httpx
 from django.core.cache import cache
 
@@ -48,9 +49,7 @@ def _format_photon_label(props: dict) -> str:
 
 def _search_tomtom(client: httpx.Client, q: str, limit: int, key: str) -> list[dict]:
     resp = client.get(
-        f"https://api.tomtom.com/search/2/geocode/{httpx.URL(q)}.json"
-        if False
-        else f"https://api.tomtom.com/search/2/search/{q}.json",
+        f"https://api.tomtom.com/search/2/search/{q}.json",
         params={"key": key, "countrySet": "US", "limit": limit, "typeahead": "true"},
     )
     if resp.status_code != 200:
@@ -183,6 +182,7 @@ def resolve_place(query: str, lat: float | None = None, lon: float | None = None
         return cached_nom
 
     with httpx.Client(timeout=10.0, headers={"User-Agent": USER_AGENT}) as client:
+        upstream_failed = False
         try:
             last_hit = cache.get("nom:last_hit", 0.0)
             wait = 1.05 - (time.time() - float(last_hit))
@@ -204,8 +204,15 @@ def resolve_place(query: str, lat: float | None = None, lon: float | None = None
                 }
                 cache.set(nom_key, resolved, timeout=3600)
                 return resolved
+            if resp.status_code in (429, 502, 503, 504):
+                upstream_failed = True
         except httpx.HTTPError:
-            pass
+            upstream_failed = True
+
+    if upstream_failed:
+        raise GeocodingError(
+            "Location geocoder is temporarily rate-limited or unreachable. Pick a suggestion from the dropdown or retry in a few seconds."
+        )
 
     raise GeocodingError(
         f"Could not find a US location matching '{q}'. Try 'City, ST' or a street address."

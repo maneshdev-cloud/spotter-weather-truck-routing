@@ -13,12 +13,16 @@ from routing.risk_engine import (
 
 def test_wind_exact_master_boundaries():
     assert classify_wind(0.0) == RiskLevel.LOW
+    assert classify_wind(24.9) == RiskLevel.LOW
     assert classify_wind(24.99) == RiskLevel.LOW
     assert classify_wind(25.0) == RiskLevel.MODERATE
+    assert classify_wind(34.9) == RiskLevel.MODERATE
     assert classify_wind(34.99) == RiskLevel.MODERATE
     assert classify_wind(35.0) == RiskLevel.HIGH
+    assert classify_wind(44.9) == RiskLevel.HIGH
     assert classify_wind(44.99) == RiskLevel.HIGH
     assert classify_wind(45.0) == RiskLevel.SEVERE
+    assert classify_wind(54.9) == RiskLevel.SEVERE
     assert classify_wind(54.99) == RiskLevel.SEVERE
     assert classify_wind(55.0) == RiskLevel.NO_TRAVEL
 
@@ -262,3 +266,64 @@ def test_best_departure_window_keeps_now_when_already_optimal():
     res = summarize_best_departure_windows(windows)
     assert res["improves_safety"] is False
     assert res["recommended_offset_hours"] == 0
+    assert res["contrast_offset_hours"] is None
+
+
+def test_five_checkpoint_hand_checked_trip_and_contrast_window():
+    # Hand-checked 100.0 mi route, spacing 25 mi -> mile markers [0, 25, 50, 75, 100]
+    # Segment miles halfway-to-neighbors: [12.5, 25.0, 25.0, 25.0, 12.5] (sum = 100.0)
+    # Load = 40,001 lb:
+    #   cp0 (0 mi):  wind=24.9, rain=0.09, snow=0.49 -> Low (0)        * 12.5 = 0.0
+    #   cp1 (25 mi): wind=25.0, rain=0.00, snow=0.00 -> Moderate (1)   * 25.0 = 25.0
+    #   cp2 (50 mi): wind=35.0, rain=0.00, snow=0.00 + >40k -> Severe (3) * 25.0 = 75.0
+    #   cp3 (75 mi): wind=10.0, rain=0.25, snow=1.00 -> High (2)       * 25.0 = 50.0
+    #   cp4 (100mi): wind=44.9, rain=0.50, snow=2.00 -> Severe (3)     * 12.5 = 37.5
+    # Totals: Severe=37.5 mi, High=25.0 mi, Mod=25.0 mi, Low=12.5 mi, NT=0.0 mi
+    # Weighted avg risk = (0 + 25 + 75 + 50 + 37.5) / 100.0 = 1.875
+    seg_miles = compute_segment_miles([0.0, 25.0, 50.0, 75.0, 100.0], 100.0)
+    assert seg_miles == [12.5, 25.0, 25.0, 25.0, 12.5]
+
+    inputs = [
+        (24.9, 0.09, 0.49),
+        (25.0, 0.00, 0.00),
+        (35.0, 0.00, 0.00),
+        (10.0, 0.25, 1.00),
+        (44.9, 0.50, 2.00),
+    ]
+    eval_cps = []
+    for seg, (w, r, s) in zip(seg_miles, inputs, strict=False):
+        res = evaluate_checkpoint_weather(w, r, s, 40001)
+        eval_cps.append({"segment_miles": seg, "risk_level": int(res.level), "res": res})
+
+    assert [c["res"].label for c in eval_cps] == ["Low", "Moderate", "Severe", "High", "Severe"]
+    summary = summarize_route_risk(eval_cps, total_miles=100.0, duration_minutes=120.0)
+    assert summary["no_travel_miles"] == 0.0
+    assert summary["severe_miles"] == 37.5
+    assert summary["high_miles"] == 25.0
+    assert summary["moderate_miles"] == 25.0
+    assert summary["low_miles"] == 12.5
+    assert summary["avg_risk_score"] == 1.875
+
+    # Calm-today contrast detection when +24h enters High risk
+    contrast_windows = [
+        {
+            "offset_hours": 0,
+            "departure_utc": "2026-12-26T12:00:00Z",
+            "complete_forecast": True,
+            "best_route_id": "route_1",
+            "best_route_name": "Route 1",
+            "best_summary": {"no_travel_miles": 0.0, "severe_miles": 0.0, "high_miles": 0.0, "avg_risk_score": 0.0, "duration_minutes": 140.0},
+        },
+        {
+            "offset_hours": 24,
+            "departure_utc": "2026-12-27T12:00:00Z",
+            "complete_forecast": True,
+            "best_route_id": "route_1",
+            "best_route_name": "Route 1",
+            "best_summary": {"no_travel_miles": 0.0, "severe_miles": 0.0, "high_miles": 50.0, "avg_risk_score": 1.24, "duration_minutes": 140.0},
+        },
+    ]
+    c_res = summarize_best_departure_windows(contrast_windows)
+    assert c_res["improves_safety"] is False
+    assert c_res["contrast_offset_hours"] == 24
+    assert "50.0 High mi at +24h" in c_res["contrast_summary"]

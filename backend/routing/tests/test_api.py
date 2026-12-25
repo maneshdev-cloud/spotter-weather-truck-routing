@@ -1,7 +1,9 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
+
 from rest_framework.test import APIClient
 
+from routing.adapters.geocoding_adapter import GeocodingError
 from routing.adapters.routing_adapter import RoutingError
 from routing.adapters.weather_adapter import WeatherError
 
@@ -15,7 +17,7 @@ def test_health_endpoint():
 
 def test_validation_rejects_bad_inputs():
     client = APIClient()
-    past = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    past = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
     r1 = client.post(
         "/api/routes/analyze",
         {"origin": "Chicago, IL", "destination": "Dallas, TX", "departure_time": past, "spacing_miles": 25},
@@ -47,7 +49,7 @@ def test_validation_rejects_bad_inputs():
 
 def test_analyze_routes_happy_path_mocked():
     client = APIClient()
-    now_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    now_hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     times = [now_hour + timedelta(hours=h) for h in range(72)]
 
     fake_routes = [
@@ -172,3 +174,72 @@ def test_same_origin_dest_returns_422():
             format="json",
         )
     assert resp.status_code == 422
+
+
+def test_partial_midroute_missing_weather_marks_unknown_never_low():
+    client = APIClient()
+    now_hr = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    times = [now_hr + timedelta(hours=h) for h in range(72)]
+    fake_routes = [
+        {
+            "id": "route_1",
+            "name": "Route 1",
+            "coords": [(38.58, -121.49), (39.53, -119.81)],
+            "midpoint": (39.0, -120.5),
+            "distance_miles": 50.0,
+            "duration_seconds": 3600.0,
+            "provider": "valhalla_truck",
+        }
+    ]
+
+    # Omit destination cell (39.5, -119.8) from forecast_map to simulate mid-route weather loss
+    def partial_weather(points, forecast_days=6, step_deg=None):
+        return {
+            (38.6, -121.5): {
+                "times": times,
+                "wind": [10.0] * 72,
+                "gust": [12.0] * 72,
+                "rain": [0.0] * 72,
+                "snow": [0.0] * 72,
+            }
+        }
+
+    with (
+        patch("routing.views.resolve_place", side_effect=[
+            {"label": "Sacramento, CA", "lat": 38.58, "lon": -121.49, "provider": "photon"},
+            {"label": "Reno, NV", "lat": 39.53, "lon": -119.81, "provider": "photon"},
+        ]),
+        patch("routing.views.fetch_three_truck_routes", return_value=(fake_routes, [])),
+        patch("routing.views.fetch_forecasts_for_points", side_effect=partial_weather),
+    ):
+        resp = client.post(
+            "/api/routes/analyze",
+            {"origin": "Sacramento, CA", "destination": "Reno, NV", "departure_time": now_hr.isoformat(), "spacing_miles": 25},
+            format="json",
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["any_route_unknown"] is True
+    assert body["recommended_has_unknown"] is True
+    assert body["routes"][0]["summary"]["unknown_miles"] > 0
+    assert any(cp["risk_label"] == "Unknown" and cp["weather_available"] is False for cp in body["routes"][0]["checkpoints"])
+    assert "cannot be presented as verified safe" in body["explanation"]
+
+
+def test_geocoder_and_routing_failure_paths_return_clean_errors():
+    client = APIClient()
+    with patch("routing.views.resolve_place", side_effect=GeocodingError("Geocoding service unavailable")):
+        r_geo = client.post("/api/routes/analyze", {"origin": "X", "destination": "Y", "spacing_miles": 25}, format="json")
+    assert r_geo.status_code == 400
+    assert "Geocoding" in r_geo.json()["error"]
+
+    with (
+        patch("routing.views.resolve_place", side_effect=[
+            {"label": "Chicago, IL", "lat": 41.88, "lon": -87.63, "provider": "photon"},
+            {"label": "Dallas, TX", "lat": 32.78, "lon": -96.80, "provider": "photon"},
+        ]),
+        patch("routing.views.fetch_three_truck_routes", side_effect=RoutingError("Valhalla rate-limited")),
+    ):
+        r_rt = client.post("/api/routes/analyze", {"origin": "Chicago, IL", "destination": "Dallas, TX", "spacing_miles": 25}, format="json")
+    assert r_rt.status_code == 422
+    assert "rate-limited" in r_rt.json()["error"]
