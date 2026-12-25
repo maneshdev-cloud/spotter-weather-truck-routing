@@ -1,6 +1,15 @@
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+import pytest
+from django.core.cache import cache
 
-from routing.adapters.weather_adapter import lookup_eta_weather
+from routing.adapters.weather_adapter import (
+    OPEN_METEO_COOLDOWN_KEY,
+    WeatherError,
+    _parse_nws_grid_properties,
+    fetch_forecasts_for_points,
+    lookup_eta_weather,
+)
 
 
 def test_lookup_eta_weather_instant_wind_vs_preceding_hour_precip():
@@ -40,3 +49,57 @@ def test_lookup_eta_weather_returns_none_beyond_horizon():
     assert lookup_eta_weather(fc, now_hr + timedelta(hours=10)) is not None
     assert lookup_eta_weather(fc, now_hr + timedelta(hours=52)) is None
     assert lookup_eta_weather(fc, now_hr - timedelta(hours=2)) is None
+
+
+def test_nws_grid_parser_units_rates_and_snow_separation():
+    now_hr = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    vt0 = now_hr.isoformat()
+
+    # Wind 48.28 km/h = ~30.0 mph; QPF 12.7 mm over PT2H (~0.25 in/hr water);
+    # Snowfall 127.0 mm over PT2H (~2.50 in/hr snow) at -2 C -> rain separated to 0.0
+    props = {
+        "windSpeed": {"uom": "wmoUnit:km_h-1", "values": [{"validTime": f"{vt0}/PT3H", "value": 48.28}]},
+        "windGust": {"uom": "wmoUnit:km_h-1", "values": [{"validTime": f"{vt0}/PT3H", "value": 64.37}]},
+        "quantitativePrecipitation": {"uom": "wmoUnit:mm", "values": [{"validTime": f"{vt0}/PT2H", "value": 12.7}]},
+        "snowfallAmount": {"uom": "wmoUnit:mm", "values": [{"validTime": f"{vt0}/PT2H", "value": 127.0}]},
+        "temperature": {"uom": "wmoUnit:degC", "values": [{"validTime": f"{vt0}/PT3H", "value": -2.0}]},
+    }
+    fc = _parse_nws_grid_properties(props, forecast_days=3)
+    wx = lookup_eta_weather(fc, now_hr + timedelta(minutes=25), is_destination=False)
+    assert wx is not None
+    assert 29.8 <= wx["wind_mph"] <= 30.2
+    assert 39.8 <= wx["wind_gust_mph"] <= 40.2
+    assert wx["rain_in_hr"] == 0.0
+    assert 2.45 <= wx["snow_in_hr"] <= 2.55
+
+    # Hour outside snowfallAmount coverage remains Unknown (None), never faked as Low
+    assert lookup_eta_weather(fc, now_hr + timedelta(hours=10)) is None
+
+
+def test_open_meteo_429_falls_back_to_nws_and_double_outage_raises():
+    cache.clear()
+    now_hr = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    fake_nws_fc = {
+        "times": [now_hr + timedelta(hours=h) for h in range(72)],
+        "wind": [18.0] * 72,
+        "gust": [24.0] * 72,
+        "rain": [0.0] * 72,
+        "snow": [0.0] * 72,
+    }
+    with (
+        patch("routing.adapters.weather_adapter._fetch_open_meteo_chunk", side_effect=WeatherError("Open-Meteo returned HTTP 429")),
+        patch("routing.adapters.weather_adapter._fetch_nws_forecasts", return_value={(38.6, -121.5): fake_nws_fc}) as mock_nws,
+    ):
+        res = fetch_forecasts_for_points([(38.58, -121.49)], forecast_days=4, step_deg=0.1)
+    assert (38.6, -121.5) in res
+    assert res[(38.6, -121.5)]["wind"][0] == 18.0
+    mock_nws.assert_called_once()
+
+    cache.clear()
+    cache.delete(OPEN_METEO_COOLDOWN_KEY)
+    with (
+        patch("routing.adapters.weather_adapter._fetch_open_meteo_chunk", side_effect=WeatherError("Open-Meteo returned HTTP 429")),
+        patch("routing.adapters.weather_adapter._fetch_nws_forecasts", side_effect=WeatherError("NWS down")),
+    ):
+        with pytest.raises(WeatherError):
+            fetch_forecasts_for_points([(39.1, -120.2)], forecast_days=4, step_deg=0.1)

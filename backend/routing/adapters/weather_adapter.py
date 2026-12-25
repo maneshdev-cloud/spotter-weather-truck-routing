@@ -17,17 +17,26 @@ Missing or out-of-horizon data returns None -> classified as "Unknown", never "L
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import logging
+import re
 import time
 import httpx
 from django.core.cache import cache
 
 from routing.risk_engine import evaluate_checkpoint_weather
 
+logger = logging.getLogger(__name__)
+
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
-USER_AGENT = "SpotterWeatherTruckRouting/1.0"
+NWS_POINTS_URL = "https://api.weather.gov/points"
+USER_AGENT = "SpotterWeatherTruckRouting/1.0 (https://github.com/maneshdev-cloud/spotter-weather-truck-routing)"
+NWS_HEADERS = {"User-Agent": USER_AGENT, "Accept": "application/geo+json, application/json"}
 BATCH_SIZE = 90
+OPEN_METEO_COOLDOWN_KEY = "om:rate_limited"
+_ISO_DUR_RE = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$")
 
 
 class WeatherError(Exception):
@@ -69,8 +78,8 @@ def _fetch_open_meteo_chunk(
         return cached
 
     payload = None
-    with httpx.Client(timeout=25.0, headers={"User-Agent": USER_AGENT}) as client:
-        for attempt in range(4):
+    with httpx.Client(timeout=15.0, headers={"User-Agent": USER_AGENT}) as client:
+        for attempt in range(2):
             resp = client.get(
                 OPEN_METEO_URL,
                 params={
@@ -86,10 +95,16 @@ def _fetch_open_meteo_chunk(
             if resp.status_code == 200:
                 payload = resp.json()
                 break
-            if resp.status_code in (429, 502, 503, 504) and attempt < 3:
-                retry_after = resp.headers.get("Retry-After")
-                delay = float(retry_after) if (retry_after and retry_after.isdigit()) else (2.5 * (attempt + 1))
-                time.sleep(min(10.0, delay))
+            if resp.status_code == 429:
+                cache.set(OPEN_METEO_COOLDOWN_KEY, True, timeout=180)
+                if attempt == 0:
+                    retry_after = resp.headers.get("Retry-After")
+                    delay = float(retry_after) if (retry_after and retry_after.isdigit()) else 0.5
+                    time.sleep(min(1.5, delay))
+                    continue
+                raise WeatherError("Open-Meteo returned HTTP 429")
+            if resp.status_code in (502, 503, 504) and attempt == 0:
+                time.sleep(0.8)
                 continue
             raise WeatherError(f"Open-Meteo returned HTTP {resp.status_code}")
 
@@ -137,10 +152,202 @@ def _fetch_open_meteo_chunk(
     return normalized
 
 
+def _parse_iso_duration_hours(dur_str: str) -> float:
+    m = _ISO_DUR_RE.match(dur_str.strip())
+    if not m:
+        return 1.0
+    days = int(m.group(1) or 0)
+    hours = int(m.group(2) or 0)
+    mins = int(m.group(3) or 0)
+    total_hours = (days * 86400 + hours * 3600 + mins * 60) / 3600.0
+    return max(1.0, total_hours)
+
+
+def _nws_wind_factor(uom: str | None) -> float:
+    if not uom:
+        return 0.621371
+    if "m_s-1" in uom:
+        return 2.23694
+    if "kn" in uom or "kt" in uom:
+        return 1.15078
+    if "mi_h-1" in uom:
+        return 1.0
+    return 0.621371
+
+
+def _nws_length_factor_inches(uom: str | None) -> float:
+    if not uom:
+        return 0.0393701
+    if "cm" in uom:
+        return 0.393701
+    if uom.endswith(":m") or uom == "m":
+        return 39.3701
+    if uom.endswith(":in") or "inch" in uom:
+        return 1.0
+    return 0.0393701
+
+
+def _nws_temp_to_c(val: float, uom: str | None) -> float:
+    if uom and uom.endswith(":K"):
+        return val - 273.15
+    if uom and "degF" in uom:
+        return (val - 32.0) * 5.0 / 9.0
+    return val
+
+
+def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
+    """Convert NOAA NWS forecastGridData into canonical UTC hourly arrays."""
+    now_hr = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    base_hr = now_hr - timedelta(hours=2)
+    horizon = max(120, forecast_days * 24 + 12)
+    times = [base_hr + timedelta(hours=i) for i in range(horizon)]
+    idx_by_dt = {dt: i for i, dt in enumerate(times)}
+
+    def expand_series(layer_key: str, factor: float, is_accum: bool, temp_mode: bool = False) -> list[float | None]:
+        arr: list[float | None] = [None] * len(times)
+        layer = props.get(layer_key, {})
+        uom = layer.get("uom")
+        conv_factor = (
+            1.0
+            if temp_mode
+            else (_nws_length_factor_inches(uom) if is_accum else _nws_wind_factor(uom))
+        )
+        for item in layer.get("values", []):
+            val = item.get("value")
+            vt = item.get("validTime", "")
+            if val is None or "/" not in vt:
+                continue
+            s_str, d_str = vt.split("/", 1)
+            s_dt = _parse_utc_hour(s_str).replace(minute=0, second=0, microsecond=0)
+            dur_h = _parse_iso_duration_hours(d_str)
+            n_slots = max(1, int(round(dur_h)))
+            scalar = _nws_temp_to_c(float(val), uom) if temp_mode else (float(val) * conv_factor)
+            if is_accum:
+                scalar = max(0.0, scalar / dur_h)
+            for k in range(n_slots):
+                slot_dt = s_dt + timedelta(hours=(k + 1) if is_accum else k)
+                idx = idx_by_dt.get(slot_dt)
+                if idx is not None:
+                    arr[idx] = scalar
+        return arr
+
+    winds = [round(v, 2) if v is not None else None for v in expand_series("windSpeed", 1.0, False)]
+    gusts = [round(v, 2) if v is not None else None for v in expand_series("windGust", 1.0, False)]
+    qpf = expand_series("quantitativePrecipitation", 1.0, True)
+    snow_raw = expand_series("snowfallAmount", 1.0, True)
+    temps = expand_series("temperature", 1.0, False, temp_mode=True)
+
+    rains: list[float | None] = [None] * len(times)
+    snows: list[float | None] = [None] * len(times)
+    for i in range(len(times)):
+        if qpf[i] is None or snow_raw[i] is None:
+            continue
+        q = qpf[i]
+        s = snow_raw[i]
+        t = temps[i]
+        if s <= 0.001:
+            r = q
+        elif t is not None and t <= 1.0:
+            r = 0.0
+        else:
+            r = max(0.0, q - s * 0.1)
+        rains[i] = round(r, 3)
+        snows[i] = round(s, 3)
+
+    return {"times": times, "wind": winds, "gust": gusts, "rain": rains, "snow": snows}
+
+
+def _fetch_single_nws_point(client: httpx.Client, lat: float, lon: float, forecast_days: int) -> dict | None:
+    pt_key = f"nws_pt:{lat:.2f}:{lon:.2f}"
+    grid_url = cache.get(pt_key)
+    if not grid_url:
+        for att in range(2):
+            resp = client.get(f"{NWS_POINTS_URL}/{lat:.3f},{lon:.3f}")
+            if resp.status_code == 200:
+                grid_url = resp.json().get("properties", {}).get("forecastGridData")
+                if grid_url:
+                    cache.set(pt_key, grid_url, timeout=86400)
+                break
+            if resp.status_code in (400, 404):
+                return None
+            if resp.status_code in (429, 500, 502, 503, 504) and att == 0:
+                time.sleep(0.35)
+                continue
+            return None
+    if not grid_url:
+        return None
+
+    grid_cache_key = "nws_grid:" + hashlib.sha256(f"{forecast_days}|{grid_url}".encode()).hexdigest()[:24]
+    cached = cache.get(grid_cache_key)
+    if cached is not None:
+        return cached
+
+    for att in range(2):
+        gresp = client.get(grid_url)
+        if gresp.status_code == 200:
+            parsed = _parse_nws_grid_properties(gresp.json().get("properties", {}), forecast_days=forecast_days)
+            cache.set(grid_cache_key, parsed, timeout=900)
+            return parsed
+        if gresp.status_code in (429, 500, 502, 503, 504) and att == 0:
+            time.sleep(0.4)
+            continue
+        return None
+    return None
+
+
+def _fetch_nws_forecasts(
+    target_keys: list[tuple[float, float]], forecast_days: int = 4, step_deg: float = 0.1
+) -> dict[tuple[float, float], dict]:
+    """
+    Fallback weather provider using official US NOAA National Weather Service (`api.weather.gov`).
+    Uses synoptic anchor batching so long cross-country routes finish quickly without rate limits.
+    """
+    if len(target_keys) <= 35:
+        anchor_step = step_deg
+    elif len(target_keys) <= 90:
+        anchor_step = max(step_deg, 0.35)
+    else:
+        anchor_step = max(step_deg, 0.6)
+
+    anchor_groups: dict[tuple[float, float], list[tuple[float, float]]] = {}
+    for k in target_keys:
+        ak = weather_grid_key(k[0], k[1], anchor_step)
+        anchor_groups.setdefault(ak, []).append(k)
+
+    anchors = list(anchor_groups.keys())
+    results_map: dict[tuple[float, float], dict] = {}
+    anchor_forecasts: dict[tuple[float, float], dict] = {}
+
+    with httpx.Client(timeout=15.0, headers=NWS_HEADERS) as client:
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            futs = {ak: pool.submit(_fetch_single_nws_point, client, ak[0], ak[1], forecast_days) for ak in anchors}
+            for ak, fut in futs.items():
+                try:
+                    fc = fut.result()
+                except Exception:
+                    fc = None
+                if fc is not None:
+                    anchor_forecasts[ak] = fc
+
+    if not anchor_forecasts:
+        raise WeatherError("Open-Meteo and NOAA NWS weather services both failed.")
+
+    for ak, fc in anchor_forecasts.items():
+        for orig_key in anchor_groups[ak]:
+            results_map[orig_key] = fc
+            cache.set(f"wx_cell:{forecast_days}:{orig_key[0]:.2f}:{orig_key[1]:.2f}", fc, timeout=600)
+
+    return results_map
+
+
 def fetch_forecasts_for_points(
     points: list[tuple[float, float]], forecast_days: int = 4, step_deg: float | None = None
 ) -> dict[tuple[float, float], dict]:
-    """Fetch hourly forecasts for unique weather-grid cells sequentially with polite pacing."""
+    """
+    Fetch hourly forecasts for unique weather-grid cells.
+    Tries Open-Meteo first; if rate-limited (e.g. HTTP 429 on shared cloud IPs) or unavailable,
+    falls back cleanly to official NOAA National Weather Service (`api.weather.gov`) hourly grid forecasts.
+    """
     step = step_deg if step_deg is not None else choose_grid_step(len(points))
     unique_keys: list[tuple[float, float]] = []
     seen: set[tuple[float, float]] = set()
@@ -153,15 +360,49 @@ def fetch_forecasts_for_points(
     if not unique_keys:
         return {}
 
-    chunks = [unique_keys[i : i + BATCH_SIZE] for i in range(0, len(unique_keys), BATCH_SIZE)]
     results_map: dict[tuple[float, float], dict] = {}
+    remaining: list[tuple[float, float]] = []
+    for k in unique_keys:
+        cached = cache.get(f"wx_cell:{forecast_days}:{k[0]:.2f}:{k[1]:.2f}")
+        if cached is not None:
+            results_map[k] = cached
+        else:
+            remaining.append(k)
 
-    for idx, ch in enumerate(chunks):
-        chunk_data = _fetch_open_meteo_chunk(ch, forecast_days=forecast_days)
-        for k, val in zip(ch, chunk_data):
-            results_map[k] = val
-        if idx + 1 < len(chunks):
-            time.sleep(0.2)
+    if not remaining:
+        return results_map
+
+    om_limited = bool(cache.get(OPEN_METEO_COOLDOWN_KEY))
+    unresolved: list[tuple[float, float]] = list(remaining)
+
+    if not om_limited:
+        chunks = [remaining[i : i + BATCH_SIZE] for i in range(0, len(remaining), BATCH_SIZE)]
+        fetched_om: list[tuple[float, float]] = []
+        try:
+            for idx, ch in enumerate(chunks):
+                chunk_data = _fetch_open_meteo_chunk(ch, forecast_days=forecast_days)
+                for k, val in zip(ch, chunk_data):
+                    results_map[k] = val
+                    cache.set(f"wx_cell:{forecast_days}:{k[0]:.2f}:{k[1]:.2f}", val, timeout=600)
+                    fetched_om.append(k)
+                if idx + 1 < len(chunks):
+                    time.sleep(0.15)
+            unresolved = []
+        except (WeatherError, httpx.HTTPError) as exc:
+            logger.warning("Open-Meteo unavailable (%s); falling back to NOAA NWS", exc)
+            fetched_set = set(fetched_om)
+            unresolved = [k for k in remaining if k not in fetched_set]
+
+    if unresolved:
+        try:
+            nws_map = _fetch_nws_forecasts(unresolved, forecast_days=forecast_days, step_deg=step)
+            results_map.update(nws_map)
+        except httpx.HTTPError as exc:
+            if not results_map:
+                raise WeatherError(f"NOAA NWS fallback failed: {exc}") from exc
+
+    if not results_map:
+        raise WeatherError("All weather forecast upstreams failed.")
 
     return results_map
 
