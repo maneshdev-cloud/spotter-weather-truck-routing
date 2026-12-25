@@ -235,6 +235,72 @@ def _route_valhalla_hops(
     }
 
 
+def _slerp_waypoints(
+    origin: tuple[float, float],
+    dest: tuple[float, float],
+    num_hops: int,
+    bow_deg: float,
+) -> list[tuple[float, float]]:
+    """Interpolate intermediate waypoints along the spherical great-circle arc + lateral bow."""
+    lat1, lon1 = map(math.radians, origin)
+    lat2, lon2 = map(math.radians, dest)
+
+    def to_vec(la: float, lo: float) -> tuple[float, float, float]:
+        return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+    v1 = to_vec(lat1, lon1)
+    v2 = to_vec(lat2, lon2)
+    dot = max(-1.0, min(1.0, v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]))
+    omega = math.acos(dot)
+
+    dlat = dest[0] - origin[0]
+    dlon = dest[1] - origin[1]
+    chord_deg = math.hypot(dlat, dlon) or 1.0
+    plat = -dlon / chord_deg
+    plon = dlat / chord_deg
+
+    wps = [origin]
+    for k in range(1, num_hops):
+        frac = k / num_hops
+        if omega > 1e-6:
+            a = math.sin((1.0 - frac) * omega) / math.sin(omega)
+            b = math.sin(frac * omega) / math.sin(omega)
+            x = a * v1[0] + b * v2[0]
+            y = a * v1[1] + b * v2[1]
+            z = a * v1[2] + b * v2[2]
+            lat = math.degrees(math.atan2(z, math.hypot(x, y)))
+            lon = math.degrees(math.atan2(y, x))
+        else:
+            lat = origin[0] + dlat * frac
+            lon = origin[1] + dlon * frac
+        bow = math.sin(math.pi * frac) * bow_deg
+        lat = max(24.5, min(49.0, lat + plat * bow))
+        lon = max(-124.5, min(-67.0, lon + plon * bow))
+        wps.append((round(lat, 4), round(lon, 4)))
+    wps.append(dest)
+    return wps
+
+
+def _has_absurd_backtrack(
+    coords: list[tuple[float, float]], origin: tuple[float, float], dest: tuple[float, float]
+) -> bool:
+    """Reject routes that backtrack sharply away from the origin->destination axis."""
+    if len(coords) < 4:
+        return False
+    dlat = dest[0] - origin[0]
+    dlon = dest[1] - origin[1]
+    axis_len = math.hypot(dlat, dlon)
+    if axis_len < 1e-4:
+        return False
+    ux, uy = dlat / axis_len, dlon / axis_len
+    samples = coords[:: max(1, len(coords) // 16)]
+    if samples[-1] != coords[-1]:
+        samples.append(coords[-1])
+    projs = [(p[0] - origin[0]) * ux + (p[1] - origin[1]) * uy for p in samples]
+    # Allow small local highway ramps (~8% of axis), reject real reverse loops
+    return any(b < a - 0.12 * axis_len for a, b in zip(projs, projs[1:]))
+
+
 def _fetch_valhalla_long_corridors(
     client: httpx.Client,
     origin: tuple[float, float],
@@ -243,35 +309,27 @@ def _fetch_valhalla_long_corridors(
     costing_options: dict,
 ) -> list[dict]:
     """
-    When chord > ~800 mi (exceeding Valhalla FOSSGIS's 1,500 km single-path limit),
-    split into N truck-routed hops across central, northern, and southern corridor shifts.
+    When chord > ~780 mi (exceeding Valhalla FOSSGIS's 1,500 km single-path limit),
+    split into truck-routed hops along the great-circle arc and two mild lateral corridors.
     """
-    num_hops = max(2, min(5, int(math.ceil(chord_miles / 620.0))))
+    num_hops = max(2, min(4, int(math.ceil(chord_miles / 750.0))))
     dlat = dest[0] - origin[0]
     dlon = dest[1] - origin[1]
     chord_deg = math.hypot(dlat, dlon) or 1.0
-    plat = -dlon / chord_deg
-    plon = dlat / chord_deg
-
-    # Build 3 corridor shifts: 0 (central), +shift (north/east), -shift (south/west)
-    shift_deg = max(1.2, min(3.2, chord_deg * 0.08))
+    shift_deg = max(1.0, min(2.2, chord_deg * 0.055))
     corridor_shifts = [0.0, shift_deg, -shift_deg]
     routes: list[dict] = []
 
     for idx, shift in enumerate(corridor_shifts, start=1):
-        wps = [origin]
-        for k in range(1, num_hops):
-            frac = k / num_hops
-            # Taper perpendicular bow toward endpoints
-            bow = math.sin(math.pi * frac) * shift
-            lat = max(24.5, min(49.0, origin[0] + dlat * frac + plat * bow))
-            lon = max(-124.5, min(-67.0, origin[1] + dlon * frac + plon * bow))
-            wps.append((round(lat, 4), round(lon, 4)))
-        wps.append(dest)
-
+        wps = _slerp_waypoints(origin, dest, num_hops, shift)
         rt = _route_valhalla_hops(client, wps, costing_options, f"Route {idx}")
-        if rt and not _is_duplicate_route(rt, routes):
+        if rt and not _has_absurd_backtrack(rt["coords"], origin, dest) and not _is_duplicate_route(rt, routes):
             routes.append(rt)
+
+    # Reject routes that are >35% longer than the shortest found corridor
+    if routes:
+        min_dist = min(r["distance_miles"] for r in routes)
+        routes = [r for r in routes if r["distance_miles"] <= min_dist * 1.35]
 
     return routes
 
@@ -368,7 +426,13 @@ def _fetch_valhalla_truck_routes(
                     parsed = _extract_valhalla_trip(
                         alt_data["trip"], f"Route {len(routes) + 1}"
                     )
-                    if parsed and not _is_duplicate_route(parsed, routes):
+                    if parsed:
+                        parsed["via_detour_waypoint"] = True
+                    if (
+                        parsed
+                        and not _has_absurd_backtrack(parsed["coords"], origin, dest)
+                        and not _is_duplicate_route(parsed, routes)
+                    ):
                         routes.append(parsed)
 
     return routes[:3]
@@ -407,6 +471,15 @@ def fetch_three_truck_routes(
     if not routes:
         raise RoutingError(
             "No drivable commercial truck route could be found between these locations, or the truck routing service is temporarily unavailable."
+        )
+
+    if any(r.get("provider") == "valhalla_truck_multihop" for r in routes):
+        warnings.append(
+            "Cross-country trip (>932 mi Valhalla single-call limit) routed via great-circle highway corridor waypoints in truck mode; distances may be ~5-15% longer than a single-pass Interstate route."
+        )
+    elif any(r.get("via_detour_waypoint") for r in routes):
+        warnings.append(
+            "Valhalla returned fewer than 3 native alternates; additional corridor options were generated using lateral highway guide waypoints."
         )
 
     if len(routes) < 3:

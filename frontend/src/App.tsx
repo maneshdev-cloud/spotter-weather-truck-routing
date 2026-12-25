@@ -8,7 +8,7 @@ import {
   Navigation,
   Truck,
 } from 'lucide-react';
-import { analyzeRoutes, pingHealth } from './api';
+import { analyzeRoutes, waitForBackendWakeup } from './api';
 import { HeatmapSlider } from './components/HeatmapSlider';
 import { LocationInput } from './components/LocationInput';
 import { MapView } from './components/MapView';
@@ -85,19 +85,23 @@ export function App() {
 
   const requestIdRef = useRef(0);
 
-  // Silent wakeup + instant initial live demo load on first open
+  // Silent wakeup + instant initial live demo load once backend is awake
   useEffect(() => {
-    let done = false;
-    const timer = window.setTimeout(() => {
-      if (!done) setBackendWaking(true);
-    }, 1500);
-    pingHealth().finally(() => {
-      done = true;
-      window.clearTimeout(timer);
-      setBackendWaking(false);
-    });
-    runAnalysis();
-    return () => window.clearTimeout(timer);
+    let active = true;
+    (async () => {
+      const awake = await waitForBackendWakeup((w) => {
+        if (active) setBackendWaking(w);
+      });
+      if (!active) return;
+      if (!awake) {
+        setError('Backend server took too long to wake up. Click "Analyze Safest Route" to retry.');
+        return;
+      }
+      runAnalysis();
+    })();
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -136,17 +140,20 @@ export function App() {
         throw new Error('Please choose a valid departure date and time.');
       }
 
-      const data = await analyzeRoutes({
-        origin: oText,
-        destination: dText,
-        origin_lat: oCoords?.lat,
-        origin_lon: oCoords?.lon,
-        dest_lat: dCoords?.lat,
-        dest_lon: dCoords?.lon,
-        departure_time: depDate.toISOString(),
-        load_weight_lb: wVal,
-        spacing_miles: spacing,
-      });
+      const data = await analyzeRoutes(
+        {
+          origin: oText,
+          destination: dText,
+          origin_lat: oCoords?.lat,
+          origin_lon: oCoords?.lon,
+          dest_lat: dCoords?.lat,
+          dest_lon: dCoords?.lon,
+          departure_time: depDate.toISOString(),
+          load_weight_lb: wVal,
+          spacing_miles: spacing,
+        },
+        (w) => setBackendWaking(w)
+      );
 
       if (reqId !== requestIdRef.current) return;
       setAnalysis(data);
@@ -335,6 +342,9 @@ export function App() {
                 </button>
               ))}
             </div>
+            <div className="assumption-note">
+              ETAs assume nonstop driving at truck route speed (no HOS rest breaks modeled).
+            </div>
           </div>
 
           <div className="two-col">
@@ -386,6 +396,15 @@ export function App() {
             )}
           </button>
         </form>
+
+        {backendWaking && (
+          <div className="waking-banner">
+            <Loader2 size={15} className="spin" />
+            <span>
+              Waking up free Render backend server (usually 20–45s after sleep). Routes will load automatically…
+            </span>
+          </div>
+        )}
 
         {error && <div className="error-banner">{error}</div>}
 

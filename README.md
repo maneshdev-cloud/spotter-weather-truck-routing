@@ -6,7 +6,12 @@ A full-stack **React + TypeScript + MapLibre GL** and **Django REST Framework** 
 
 ## Core Capabilities
 
-- **Strict Truck-Only Routing Adapter**: Uses **Valhalla** (`costing="truck"`, `alternates=2`) out of the box—or **TomTom Commercial Truck Routing** (`travelMode=truck`, `maxAlternatives=2`) if `TOMTOM_API_KEY` is configured server-side. Includes perpendicular highway detour fallback when `<3` routes exist and multi-hop truck leg stitching when paths exceed Valhalla FOSSGIS's 1,500 km cap. **Never passes off car routes as truck routes.**
+- **Strict Truck-Only Routing Adapter**: Uses **Valhalla** (`costing="truck"`, `alternates=2`) out of the box—or **TomTom Commercial Truck Routing** (`travelMode=truck`, `maxAlternatives=2`) if `TOMTOM_API_KEY` is configured server-side.
+  - When Valhalla returns `<3` native alternates (such as single-Interstate I-70), it generates highway alternatives using lateral guide waypoints and runs an anti-backtrack monotonicity check.
+  - When a cross-country route exceeds Valhalla FOSSGIS's 1,500 km (~932 mi) single-request distance limit (e.g., LA -> NYC), it stitches truck-routed hops along spherical great-circle waypoints (and two mild lateral corridors) and warns explicitly in the UI that multi-hop stitching can add ~5-15% distance vs. a single-pass Interstate route. **Never passes off car routes as truck routes.**
+- **Nonstop ETA & Render Cold-Start Behavior**:
+  - **Nonstop driving assumption:** Checkpoint ETAs are derived from route distance/duration and **assume continuous nonstop driving at route speeds with no FMCSA Hours-of-Service rest breaks modeled** (stated in both the UI and this README).
+  - **Sleeping backend UX:** Render's free tier sleeps after 15 minutes of inactivity (~20-45s wakeup). The React frontend automatically polls `/api/health` on load and retries `502`/`503`/`504` responses while showing a calm **"Waking up free Render backend server..."** notice instead of a red error or blank screen.
 - **Policy-Compliant Geocoding Adapter**: Uses **Photon** (or optional server-side TomTom / Geoapify keys) for autocomplete, strictly avoiding Nominatim during typeahead to comply with OSMF usage policies.
 - **ETA-Aligned Weather Adapter (`Open-Meteo`)**: Samples checkpoints every **10, 25, or 50 miles** (including both ends), computes exact UTC arrival times from route duration, and matches:
   - `wind_speed_10m` (`mph`) as an **instantaneous** reading at the nearest hourly timestamp.

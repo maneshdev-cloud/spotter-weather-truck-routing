@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from routing.adapters.routing_adapter import _has_absurd_backtrack, _slerp_waypoints
 from routing.checkpoints import build_checkpoints, build_colored_segments, decode_polyline
 
 
@@ -41,3 +42,17 @@ def test_colored_segments_split_by_checkpoint_risk():
     levels = [s["properties"]["risk_level"] for s in segs]
     assert 3 in levels
     assert 0 in levels
+
+
+def test_slerp_waypoints_and_backtrack_guard():
+    wps = _slerp_waypoints((34.0522, -118.2437), (40.7128, -74.0060), num_hops=4, bow_deg=0.0)
+    assert len(wps) == 5
+    # Should move monotonically east from LA (-118.24) to NYC (-74.00)
+    lons = [p[1] for p in wps]
+    assert lons == sorted(lons)
+
+    # Normal forward coordinates pass
+    assert _has_absurd_backtrack(wps, wps[0], wps[-1]) is False
+    # Sharp reverse loop is caught as absurd backtrack
+    looped = [(34.0, -118.0), (36.0, -100.0), (35.0, -112.0), (40.7, -74.0)]
+    assert _has_absurd_backtrack(looped, looped[0], looped[-1]) is True
