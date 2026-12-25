@@ -9,21 +9,24 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from routing.adapters import (
+    GeocodingError,
+    RoutingError,
+    WeatherError,
+    build_corridor_heatmap,
+    fetch_forecasts_for_points,
+    fetch_three_truck_routes,
+    lookup_eta_weather,
+    resolve_place,
+    search_places,
+)
 from routing.checkpoints import build_checkpoints, build_colored_segments, simplify_geojson_line
-from routing.geocoder import GeocodingError, resolve_place, search_places
 from routing.risk_engine import (
     evaluate_checkpoint_weather,
     rank_and_explain_routes,
     route_sort_key,
     summarize_best_departure_windows,
     summarize_route_risk,
-)
-from routing.router_client import RoutingError, fetch_three_routes
-from routing.weather_client import (
-    WeatherError,
-    build_corridor_heatmap,
-    fetch_forecasts_for_points,
-    lookup_hour_weather,
 )
 
 
@@ -58,7 +61,6 @@ class AnalyzeRoutesView(APIView):
         dest_lat = data.get("dest_lat")
         dest_lon = data.get("dest_lon")
 
-        # Validate spacing
         try:
             spacing = int(data.get("spacing_miles", 25))
         except (TypeError, ValueError):
@@ -72,7 +74,6 @@ class AnalyzeRoutesView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Validate load weight
         try:
             load_weight_lb = float(data.get("load_weight_lb", 35000))
         except (TypeError, ValueError):
@@ -86,7 +87,6 @@ class AnalyzeRoutesView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Validate departure datetime
         dep_str = data.get("departure_time")
         now_utc = datetime.now(timezone.utc)
         if not dep_str:
@@ -127,9 +127,9 @@ class AnalyzeRoutesView(APIView):
         except GeocodingError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 2. Fetch up to 3 distinct routes
+        # 2. Fetch up to 3 distinct truck routes (never car routes)
         try:
-            raw_routes, warnings = fetch_three_routes(
+            raw_routes, warnings = fetch_three_truck_routes(
                 (origin["lat"], origin["lon"]),
                 (dest["lat"], dest["lon"]),
                 load_weight_lb,
@@ -160,8 +160,8 @@ class AnalyzeRoutesView(APIView):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
-        # 5. Evaluate checkpoint weather & risk rules
-        missing_forecast_count = 0
+        # 5. Evaluate checkpoint weather & risk rules (missing -> "Unknown")
+        unknown_cp_count = 0
         evaluated_routes: list[dict] = []
         for rt in raw_routes:
             evaluated_cps: list[dict] = []
@@ -169,10 +169,16 @@ class AnalyzeRoutesView(APIView):
                 k = (round(cp["lat"], 2), round(cp["lon"], 2))
                 fc = forecast_map.get(k)
                 eta_dt = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
-                wx = lookup_hour_weather(fc, eta_dt) if fc else None
+                wx = (
+                    lookup_eta_weather(
+                        fc, eta_dt, is_destination=bool(cp.get("is_destination"))
+                    )
+                    if fc
+                    else None
+                )
 
                 if wx is None:
-                    missing_forecast_count += 1
+                    unknown_cp_count += 1
                     evaluated_cps.append(
                         {
                             **cp,
@@ -182,8 +188,9 @@ class AnalyzeRoutesView(APIView):
                             "rain_in_hr": None,
                             "snow_in_hr": None,
                             "forecast_time_utc": None,
+                            "precip_hour_utc": None,
                             "risk_level": None,
-                            "risk_label": "Forecast Unavailable",
+                            "risk_label": "Unknown",
                             "wind_base_label": "Unknown",
                             "wind_final_label": "Unknown",
                             "rain_label": "Unknown",
@@ -191,7 +198,7 @@ class AnalyzeRoutesView(APIView):
                             "load_escalated": False,
                             "dominant_factor": "unknown",
                             "reasons": [
-                                "ETA exceeds live Open-Meteo forecast horizon or data was missing (not fabricated)."
+                                "Weather data missing or ETA exceeds live forecast range (marked Unknown, never treated as Low)."
                             ],
                         }
                     )
@@ -211,6 +218,7 @@ class AnalyzeRoutesView(APIView):
                             "rain_in_hr": wx["rain_in_hr"],
                             "snow_in_hr": wx["snow_in_hr"],
                             "forecast_time_utc": wx["forecast_time_utc"],
+                            "precip_hour_utc": wx["precip_hour_utc"],
                             "risk_level": int(risk.level),
                             "risk_label": risk.label,
                             "wind_base_label": risk.wind_base_level.label,
@@ -246,15 +254,15 @@ class AnalyzeRoutesView(APIView):
                 }
             )
 
-        if missing_forecast_count > 0:
+        if unknown_cp_count > 0:
             warnings.append(
-                f"{missing_forecast_count} checkpoint(s) exceeded the live forecast horizon and are marked 'Forecast Unavailable' without synthetic weather."
+                f"{unknown_cp_count} checkpoint(s) lack live forecast coverage and are marked 'Unknown' (never assumed Low/Safe)."
             )
 
-        # 6. Rank routes strictly and build plain-language explanation
+        # 6. Rank routes strictly and build explanation
         ranking = rank_and_explain_routes(evaluated_routes)
 
-        # 7. Evaluate "Best time to leave" across +0h..+24h reusing cached forecast_map (0 extra API calls)
+        # 7. Evaluate "Best time to leave" across +0h..+24h reusing cached forecast_map
         window_results: list[dict] = []
         for offset_h in (0, 3, 6, 12, 18, 24):
             cand_dep = dep_utc + timedelta(hours=offset_h)
@@ -269,7 +277,13 @@ class AnalyzeRoutesView(APIView):
                     fc = forecast_map.get(k)
                     base_eta = datetime.fromisoformat(cp["eta_utc"].replace("Z", "+00:00"))
                     shifted_eta = base_eta + timedelta(hours=offset_h)
-                    wx = lookup_hour_weather(fc, shifted_eta) if fc else None
+                    wx = (
+                        lookup_eta_weather(
+                            fc, shifted_eta, is_destination=bool(cp.get("is_destination"))
+                        )
+                        if fc
+                        else None
+                    )
                     if wx is None:
                         all_complete = False
                         cand_cps.append({"segment_miles": cp["segment_miles"], "risk_level": None})
@@ -301,11 +315,11 @@ class AnalyzeRoutesView(APIView):
 
         best_departure = summarize_best_departure_windows(window_results)
 
-        # 8. Build 0-48h corridor heatmap anchored at current UTC hour
+        # 8. Build 0 to 48h corridor heatmap anchored strictly at departure_utc
         heatmap = build_corridor_heatmap(
             raw_routes,
             forecast_map,
-            base_utc=now_utc,
+            departure_utc=dep_utc,
             load_weight_lb=load_weight_lb,
         )
 
@@ -318,6 +332,8 @@ class AnalyzeRoutesView(APIView):
                 "spacing_miles": spacing,
                 "recommended_route_id": ranking["recommended_route_id"],
                 "all_routes_no_travel": ranking["all_routes_no_travel"],
+                "any_route_unknown": ranking["any_route_unknown"],
+                "recommended_has_unknown": ranking["recommended_has_unknown"],
                 "deciding_rule": ranking["deciding_rule"],
                 "explanation": ranking["explanation"],
                 "best_departure": best_departure,

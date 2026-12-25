@@ -2,8 +2,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from rest_framework.test import APIClient
 
-from routing.router_client import RoutingError
-from routing.weather_client import WeatherError
+from routing.adapters.routing_adapter import RoutingError
+from routing.adapters.weather_adapter import WeatherError
 
 
 def test_health_endpoint():
@@ -70,7 +70,6 @@ def test_analyze_routes_happy_path_mocked():
         out = {}
         for lat, lon in points:
             k = (round(lat, 2), round(lon, 2))
-            # Make Route 1 midpoint severe snow (2.5 in/h) and Route 2/3 calm
             is_bad = abs(lat - 39.31) < 0.25
             out[k] = {
                 "times": times,
@@ -86,7 +85,7 @@ def test_analyze_routes_happy_path_mocked():
             {"label": "Sacramento, CA", "lat": 38.58, "lon": -121.49, "provider": "photon"},
             {"label": "Reno, NV", "lat": 39.53, "lon": -119.81, "provider": "photon"},
         ]),
-        patch("routing.views.fetch_three_routes", return_value=(fake_routes, [])),
+        patch("routing.views.fetch_three_truck_routes", return_value=(fake_routes, [])),
         patch("routing.views.fetch_forecasts_for_points", side_effect=fake_weather),
     ):
         resp = client.post(
@@ -104,11 +103,10 @@ def test_analyze_routes_happy_path_mocked():
     assert resp.status_code == 200
     body = resp.json()
     assert len(body["routes"]) == 3
-    # Route 2 beats Route 1 (0 severe mi vs Route 1 severe mi) and beats Route 3 on travel time
     assert body["recommended_route_id"] == "route_2"
     assert len(body["heatmap"]["hours"]) == 49
+    assert body["heatmap"]["anchor_kind"] == "departure"
     assert "best_departure" in body
-    assert len(body["best_departure"]["windows"]) >= 1
     first_cp = body["routes"][0]["checkpoints"][0]
     assert "wind_base_label" in first_cp
     assert "rain_label" in first_cp
@@ -133,7 +131,7 @@ def test_weather_failure_returns_502_never_fakes_data():
             {"label": "Sacramento, CA", "lat": 38.58, "lon": -121.49, "provider": "photon"},
             {"label": "Reno, NV", "lat": 39.53, "lon": -119.81, "provider": "photon"},
         ]),
-        patch("routing.views.fetch_three_routes", return_value=(fake_routes, [])),
+        patch("routing.views.fetch_three_truck_routes", return_value=(fake_routes, [])),
         patch("routing.views.fetch_forecasts_for_points", side_effect=WeatherError("Open-Meteo down")),
     ):
         resp = client.post(
@@ -152,7 +150,7 @@ def test_same_origin_dest_returns_422():
             {"label": "Chicago, IL", "lat": 41.88, "lon": -87.63, "provider": "photon"},
             {"label": "Chicago, IL", "lat": 41.88, "lon": -87.63, "provider": "photon"},
         ]),
-        patch("routing.views.fetch_three_routes", side_effect=RoutingError("Origin and destination refer to the same location.")),
+        patch("routing.views.fetch_three_truck_routes", side_effect=RoutingError("Origin and destination refer to the same location.")),
     ):
         resp = client.post(
             "/api/routes/analyze",

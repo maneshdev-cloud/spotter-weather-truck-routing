@@ -1,10 +1,18 @@
 """
-Open-Meteo batched weather client for route checkpoints and 0-48h corridor heatmap.
+Open-Meteo Weather Adapter (Verified Temporal Semantics & Units).
 
-All meteorological values are requested directly in US assessment units:
-- wind_speed_10m -> mph
-- rain -> in/hr (includes convective showers per Open-Meteo docs)
-- snowfall -> in/hr (verified live: precipitation_unit=inch converts snowfall to inch)
+Verified against official Open-Meteo docs (https://open-meteo.com/en/docs):
+- `wind_speed_10m` (mph): **Instantaneous** value at timestamp T -> match to nearest
+  hourly timestamp to checkpoint ETA.
+- `rain` (inch): **Preceding hour sum** over (T - 1h -> T), and includes convective showers.
+- `snowfall` (inch when precipitation_unit=inch): **Preceding hour sum** of snowfall amount
+  (NOT snow depth) over (T - 1h -> T).
+
+Therefore, for an ETA inside [H, H+1):
+  - `wind_speed_10m` uses the nearest hourly timestamp to ETA (`round`).
+  - `rain` and `snowfall` use the hour bucket covering [H, H+1), stored at timestamp H+1
+    (or timestamp H if arriving right on top of the hour at destination).
+Missing or out-of-horizon data returns None -> classified as "Unknown", never "Low".
 """
 
 from __future__ import annotations
@@ -12,7 +20,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
-import math
 import httpx
 from django.core.cache import cache
 
@@ -35,11 +42,12 @@ def _parse_utc_hour(iso_str: str) -> datetime:
 
 
 def _coord_key(lat: float, lon: float) -> tuple[float, float]:
-    # ~0.7 mile grid deduplication preserves accuracy while cutting API payload size
     return (round(float(lat), 2), round(float(lon), 2))
 
 
-def _fetch_open_meteo_chunk(coords: list[tuple[float, float]], forecast_days: int = 6) -> list[dict]:
+def _fetch_open_meteo_chunk(
+    coords: list[tuple[float, float]], forecast_days: int = 6
+) -> list[dict]:
     lats = ",".join(f"{lat:.4f}" for lat, _ in coords)
     lons = ",".join(f"{lon:.4f}" for _, lon in coords)
     cache_key = "om:" + hashlib.sha256(f"{forecast_days}|{lats}|{lons}".encode()).hexdigest()[:24]
@@ -74,7 +82,6 @@ def _fetch_open_meteo_chunk(coords: list[tuple[float, float]], forecast_days: in
         units = item.get("hourly_units", {})
         times = [_parse_utc_hour(t) for t in hourly.get("time", [])]
 
-        # Defensive unit check: convert once only if API did not return mph/inch
         wind_factor = 0.621371 if units.get("wind_speed_10m") == "km/h" else 1.0
         rain_factor = 0.0393701 if units.get("rain") == "mm" else 1.0
         snow_factor = 0.393701 if units.get("snowfall") == "cm" else 1.0
@@ -112,7 +119,7 @@ def _fetch_open_meteo_chunk(coords: list[tuple[float, float]], forecast_days: in
 def fetch_forecasts_for_points(
     points: list[tuple[float, float]], forecast_days: int = 6
 ) -> dict[tuple[float, float], dict]:
-    """Fetch hourly forecasts for arbitrary coordinates using spatial dedup + batch chunks."""
+    """Fetch hourly forecasts for unique coordinate buckets in minimal batched calls."""
     unique_keys: list[tuple[float, float]] = []
     seen: set[tuple[float, float]] = set()
     for lat, lon in points:
@@ -143,10 +150,14 @@ def fetch_forecasts_for_points(
     return results_map
 
 
-def lookup_hour_weather(forecast: dict, target_utc: datetime) -> dict | None:
+def lookup_eta_weather(
+    forecast: dict, target_utc: datetime, is_destination: bool = False
+) -> dict | None:
     """
-    Match target_utc to the nearest Open-Meteo hourly timestamp within +/- 35 minutes.
-    Returns None if outside forecast window or missing values (never fakes data).
+    Match `target_utc` to:
+      - Instantaneous wind at nearest hourly timestamp.
+      - Preceding-hour rain & snowfall bucket covering the truck's travel hour.
+    Returns None ("Unknown") if out of horizon or missing values (never fakes data).
     """
     times: list[datetime] = forecast.get("times", [])
     if not times:
@@ -158,25 +169,39 @@ def lookup_hour_weather(forecast: dict, target_utc: datetime) -> dict | None:
         target_utc = target_utc.astimezone(timezone.utc)
 
     first, last = times[0], times[-1]
-    if target_utc < first - timedelta(minutes=35) or target_utc > last + timedelta(minutes=35):
+
+    # 1. Instantaneous wind index (nearest hour within +/- 30 min)
+    wind_hours = (target_utc - first).total_seconds() / 3600.0
+    wind_idx = int(round(wind_hours))
+    if wind_idx < 0 or wind_idx >= len(times):
+        return None
+    if abs((times[wind_idx] - target_utc).total_seconds()) > 2100:
         return None
 
-    hours_since_first = (target_utc - first).total_seconds() / 3600.0
-    idx = int(round(hours_since_first))
-    idx = max(0, min(len(times) - 1, idx))
+    # 2. Preceding-hour sum index for rain & snowfall:
+    #    Open-Meteo timestamp H+1 stores accumulation for [H, H+1).
+    hour_floor = target_utc.replace(minute=0, second=0, microsecond=0)
+    if is_destination and target_utc == hour_floor:
+        precip_time = hour_floor
+    else:
+        precip_time = hour_floor + timedelta(hours=1)
 
-    if abs((times[idx] - target_utc).total_seconds()) > 2100:
+    if precip_time < first or precip_time > last:
+        return None
+    precip_idx = int(round((precip_time - first).total_seconds() / 3600.0))
+    if precip_idx < 0 or precip_idx >= len(times):
         return None
 
-    w = forecast["wind"][idx]
-    g = forecast["gust"][idx]
-    r = forecast["rain"][idx]
-    s = forecast["snow"][idx]
+    w = forecast["wind"][wind_idx]
+    g = forecast["gust"][wind_idx]
+    r = forecast["rain"][precip_idx]
+    s = forecast["snow"][precip_idx]
     if w is None or r is None or s is None:
         return None
 
     return {
-        "forecast_time_utc": times[idx].isoformat().replace("+00:00", "Z"),
+        "forecast_time_utc": times[wind_idx].isoformat().replace("+00:00", "Z"),
+        "precip_hour_utc": times[precip_idx].isoformat().replace("+00:00", "Z"),
         "wind_mph": round(w, 1),
         "wind_gust_mph": round(g, 1) if g is not None else None,
         "rain_in_hr": round(r, 2),
@@ -187,21 +212,21 @@ def lookup_hour_weather(forecast: dict, target_utc: datetime) -> dict | None:
 def build_corridor_heatmap(
     routes: list[dict],
     forecast_map: dict[tuple[float, float], dict],
-    base_utc: datetime,
+    departure_utc: datetime,
     load_weight_lb: float,
     max_points: int = 75,
 ) -> dict:
     """
-    Build compact 0-48h corridor heatmap frames aligned to real forecast hours starting at base_utc.
+    Build 0 to 48-hour corridor heatmap frames anchored strictly at `departure_utc`
+    (hours +0h through +48h from departure), reusing already-fetched forecasts.
     """
-    if base_utc.tzinfo is None:
-        base_utc = base_utc.replace(tzinfo=timezone.utc)
+    if departure_utc.tzinfo is None:
+        departure_utc = departure_utc.replace(tzinfo=timezone.utc)
     else:
-        base_utc = base_utc.astimezone(timezone.utc)
+        departure_utc = departure_utc.astimezone(timezone.utc)
 
-    anchor_hour = base_utc.replace(minute=0, second=0, microsecond=0)
+    anchor_hour = departure_utc.replace(minute=0, second=0, microsecond=0)
 
-    # Collect spatially distributed points across all routes + slight corridor flanks
     corridor_pts: list[tuple[float, float]] = []
     seen_grid: set[tuple[float, float]] = set()
 
@@ -213,7 +238,6 @@ def build_corridor_heatmap(
             seen_grid.add(k)
             corridor_pts.append(k)
 
-    # Sample evenly along each route's checkpoints first (already in forecast_map!)
     for rt in routes:
         cps = rt.get("checkpoints", [])
         step = max(1, len(cps) // 22)
@@ -222,29 +246,24 @@ def build_corridor_heatmap(
         if cps:
             add_pt(cps[-1]["lat"], cps[-1]["lon"])
 
-    # If still under budget, fetch extra corridor points only if missing (usually already cached)
     missing = [pt for pt in corridor_pts if pt not in forecast_map]
     if missing:
-        extra = fetch_forecasts_for_points(missing, forecast_days=6)
-        forecast_map.update(extra)
+        forecast_map.update(fetch_forecasts_for_points(missing, forecast_days=6))
 
     valid_pts = [pt for pt in corridor_pts if pt in forecast_map]
-
-    # Map risk level -> smooth WebGL heatmap weight
     level_weights = {0: 0.08, 1: 0.35, 2: 0.62, 3: 0.85, 4: 1.0}
 
     hours: list[dict] = []
-    for h in range(49):  # 0 to 48 inclusive
+    for h in range(49):  # 0 to 48 hours from departure
         target = anchor_hour + timedelta(hours=h)
         cells: list[list] = []
         for pt in valid_pts:
-            wx = lookup_hour_weather(forecast_map[pt], target)
+            wx = lookup_eta_weather(forecast_map[pt], target, is_destination=False)
             if wx is None:
                 continue
             eval_res = evaluate_checkpoint_weather(
                 wx["wind_mph"], wx["rain_in_hr"], wx["snow_in_hr"], load_weight_lb
             )
-            # Subtle boost within Low tier so calm corridors still show soft wind gradient
             base_w = level_weights[int(eval_res.level)]
             if int(eval_res.level) == 0:
                 base_w = round(0.05 + min(0.18, (wx["wind_mph"] / 25.0) * 0.16), 2)
@@ -269,6 +288,7 @@ def build_corridor_heatmap(
 
     return {
         "anchor_utc": anchor_hour.isoformat().replace("+00:00", "Z"),
+        "anchor_kind": "departure",
         "point_count": len(valid_pts),
         "hours": hours,
     }
