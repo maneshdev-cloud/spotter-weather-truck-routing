@@ -5,15 +5,17 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  Info,
   Radio,
 } from 'lucide-react';
+import { TOKENS } from '../tokens';
 import type { AnalyzeResponse, Checkpoint, RouteOption } from '../types';
 import {
-  RISK_BG_CLASS,
   RISK_COLORS,
   formatDuration,
-  formatLocalTime,
   formatUtcTime,
+  formatZoneTime,
+  isRoutingAdvisoryNote,
 } from '../utils';
 
 interface Props {
@@ -25,6 +27,42 @@ interface Props {
 }
 
 type ResultTab = 'overview' | 'checkpoints' | 'timing';
+
+function RiskDisplay({
+  level,
+  label,
+  prefix,
+  suffix,
+}: {
+  level: number | null;
+  label: string;
+  prefix?: string;
+  suffix?: string;
+}) {
+  if (level === 4) {
+    return (
+      <span className="risk-badge risk-notravel">
+        {prefix ? `${prefix}: ` : ''}{label}{suffix || ''}
+      </span>
+    );
+  }
+  if (level === 3) {
+    return (
+      <span className="risk-badge risk-severe">
+        {prefix ? `${prefix}: ` : ''}{label}{suffix || ''}
+      </span>
+    );
+  }
+  const color = RISK_COLORS[level ?? -1] || TOKENS.color.unknown;
+  return (
+    <span className="risk-inline">
+      <i className="risk-dot" style={{ backgroundColor: color }} />
+      <span>
+        {prefix ? `${prefix}: ` : ''}{label}{suffix || ''}
+      </span>
+    </span>
+  );
+}
 
 function googleMapsRouteUrl(analysis: AnalyzeResponse, rt: RouteOption): string {
   const coords = rt.geometry.coordinates;
@@ -38,12 +76,6 @@ function googleMapsRouteUrl(analysis: AnalyzeResponse, rt: RouteOption): string 
   return base;
 }
 
-function shortClock(isoUtc: string): string {
-  const d = new Date(isoUtc);
-  if (Number.isNaN(d.getTime())) return isoUtc;
-  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-}
-
 function CorridorProfileChart({
   route,
   onFocusCheckpoint,
@@ -55,11 +87,11 @@ function CorridorProfileChart({
   if (cps.length < 2) return null;
 
   const W = 360;
-  const H = 102;
-  const padL = 24;
+  const H = 110;
+  const padL = 26;
   const padR = 8;
   const padT = 8;
-  const padB = 18;
+  const padB = 20;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const maxMiles = Math.max(1, route.summary.total_miles);
@@ -98,7 +130,13 @@ function CorridorProfileChart({
         {[25, 35, 45, 55].map((thr) => {
           const y = yOf(thr);
           const stroke =
-            thr >= 55 ? '#991b1b' : thr >= 45 ? '#dc2626' : thr >= 35 ? '#ea580c' : '#e2e8f0';
+            thr >= 55
+              ? TOKENS.color.noTravel
+              : thr >= 45
+              ? TOKENS.color.severe
+              : thr >= 35
+              ? TOKENS.color.high
+              : TOKENS.color.line;
           return (
             <g key={thr}>
               <line
@@ -111,7 +149,7 @@ function CorridorProfileChart({
                 strokeWidth="0.9"
                 opacity="0.75"
               />
-              <text x={2} y={y + 3} fontSize="8" fill="#94a3b8">
+              <text x={2} y={y + 3.5} fontSize="11" fill={TOKENS.color.inkMeta}>
                 {thr}
               </text>
             </g>
@@ -128,8 +166,8 @@ function CorridorProfileChart({
               y={padT + plotH - barH}
               width="6"
               height={barH}
-              fill={(cp.snow_in_hr ?? 0) > 0 ? '#38bdf8' : '#0284c7'}
-              opacity="0.32"
+              fill={TOKENS.color.accent}
+              opacity="0.28"
               rx="1"
             />
           );
@@ -137,29 +175,29 @@ function CorridorProfileChart({
         {gustPts && (
           <polyline
             fill="none"
-            stroke="#94a3b8"
+            stroke={TOKENS.color.unknown}
             strokeWidth="1.2"
             strokeDasharray="2.5 2.5"
             points={gustPts}
           />
         )}
         {windPts && (
-          <polyline fill="none" stroke="#0284c7" strokeWidth="1.8" points={windPts} />
+          <polyline fill="none" stroke={TOKENS.color.accent} strokeWidth="1.8" points={windPts} />
         )}
         {cps.map((cp) => {
           if (cp.wind_mph === null) return null;
           const cx = xOf(cp.mile_marker);
           const cy = yOf(cp.wind_mph);
-          const fill = cp.risk_level !== null ? RISK_COLORS[cp.risk_level] : '#94a3b8';
+          const fill = RISK_COLORS[cp.risk_level ?? -1] || TOKENS.color.unknown;
           return (
             <circle
               key={`d-${cp.index}`}
               cx={cx}
               cy={cy}
-              r={(cp.risk_level ?? 0) >= 2 ? 4.2 : 3.2}
+              r={(cp.risk_level ?? 0) >= 2 ? 4.4 : 3.4}
               fill={fill}
-              stroke="#fff"
-              strokeWidth="1.1"
+              stroke="#FFFFFF"
+              strokeWidth="1.2"
               className="chart-dot"
               onClick={() => onFocusCheckpoint(cp, route.id)}
             >
@@ -167,17 +205,17 @@ function CorridorProfileChart({
             </circle>
           );
         })}
-        <text x={padL} y={H - 4} fontSize="8" fill="#94a3b8">
+        <text x={padL} y={H - 3} fontSize="11" fill={TOKENS.color.inkMeta}>
           Mi 0
         </text>
-        <text x={W - 44} y={H - 4} fontSize="8" fill="#94a3b8">
+        <text x={W - 48} y={H - 3} fontSize="11" fill={TOKENS.color.inkMeta}>
           Mi {maxMiles.toFixed(0)}
         </text>
       </svg>
       <div className="chart-legend-mini">
-        <span><i style={{ background: '#0284c7' }} /> Sustained (mph)</span>
+        <span><i style={{ backgroundColor: TOKENS.color.accent }} /> Sustained (mph)</span>
         <span><i className="dashed" /> Gusts</span>
-        <span><i style={{ background: '#38bdf8' }} /> Precip</span>
+        <span><i style={{ backgroundColor: TOKENS.color.accent, opacity: 0.35 }} /> Precip</span>
       </div>
     </section>
   );
@@ -193,6 +231,7 @@ export const RouteComparison = memo(function RouteComparison({
   const [activeTab, setActiveTab] = useState<ResultTab>('overview');
   const [expandedStopId, setExpandedStopId] = useState<number | null>(null);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [routingInfoOpen, setRoutingInfoOpen] = useState(false);
 
   useEffect(() => {
     setExpandedStopId(null);
@@ -202,6 +241,10 @@ export const RouteComparison = memo(function RouteComparison({
     analysis.routes.find((r) => r.id === selectedRouteId) || analysis.routes[0];
   const bestDep = analysis.best_departure;
   const alerts = analysis.alerts || [];
+  const originTz = analysis.origin.timezone;
+
+  const routingNotes = analysis.warnings.filter(isRoutingAdvisoryNote);
+  const safetyWarnings = analysis.warnings.filter((w) => !isRoutingAdvisoryNote(w));
 
   function handleStopClick(cp: Checkpoint) {
     setExpandedStopId((prev) => (prev === cp.index ? null : cp.index));
@@ -210,8 +253,7 @@ export const RouteComparison = memo(function RouteComparison({
 
   return (
     <div className="results-shell">
-      {/* Segmented Workspace Tabs */}
-      <div className="results-tabs" role="tablist" aria-label="Route analysis sections">
+      <div className="results-tabs" role="tablist" aria-label="Route analysis views">
         <button
           type="button"
           role="tab"
@@ -242,8 +284,7 @@ export const RouteComparison = memo(function RouteComparison({
         </button>
       </div>
 
-      {/* Warnings & Active NWS Alerts */}
-      {analysis.warnings.map((w, idx) => (
+      {safetyWarnings.map((w, idx) => (
         <div key={idx} className="notice-strip notice-warn">
           <AlertTriangle size={14} />
           <span>{w}</span>
@@ -265,8 +306,8 @@ export const RouteComparison = memo(function RouteComparison({
             tabIndex={0}
           >
             <span className="notice-alert-title">
-              <Radio size={13} />
-              NOAA NWS Advisories along corridor ({alerts.length})
+              <Radio size={14} />
+              Official NWS alerts ({alerts.length}) — not part of risk score
             </span>
             <ChevronDown size={14} className={alertsOpen ? 'rot-180' : ''} />
           </div>
@@ -274,7 +315,7 @@ export const RouteComparison = memo(function RouteComparison({
             <div className="alerts-list">
               {alerts.map((al, i) => (
                 <div key={i} className="alert-row">
-                  <strong>{al.event} · {al.severity}</strong>
+                  <strong>{al.event} ({al.severity})</strong>
                   <div className="muted">{al.headline}</div>
                 </div>
               ))}
@@ -285,19 +326,42 @@ export const RouteComparison = memo(function RouteComparison({
 
       {activeTab === 'overview' && (
         <div className="tab-panel">
-          {/* 3 Clean Route Options with Timeline Bars */}
           <section className="section-block">
             <div className="section-head">
-              <span>Corridor Options</span>
-              <span className="section-sub">{analysis.routes.length} truck routes</span>
+              <span className="section-head-with-info">
+                <span>Corridor Options</span>
+                {routingNotes.length > 0 && (
+                  <button
+                    type="button"
+                    className="info-icon-btn"
+                    aria-label="Route generation note"
+                    aria-expanded={routingInfoOpen}
+                    title={routingNotes.join(' ')}
+                    onClick={() => setRoutingInfoOpen((v) => !v)}
+                  >
+                    <Info size={14} />
+                  </button>
+                )}
+              </span>
+              <span className="section-sub">{analysis.routes.length} truck corridors</span>
             </div>
+
+            {routingInfoOpen && routingNotes.length > 0 && (
+              <div className="routing-info-note">
+                {routingNotes.map((note, idx) => (
+                  <div key={idx}>{note}</div>
+                ))}
+              </div>
+            )}
+
             <div className="route-list">
               {analysis.routes.map((rt) => {
                 const s = rt.summary;
                 const total = Math.max(0.1, s.total_miles);
                 const isSelected = rt.id === activeRoute.id;
-                const startEta = rt.checkpoints[0]?.eta_utc;
-                const endEta = rt.checkpoints[rt.checkpoints.length - 1]?.eta_utc;
+                const firstCp = rt.checkpoints[0];
+                const lastCp = rt.checkpoints[rt.checkpoints.length - 1];
+
                 return (
                   <div
                     key={rt.id}
@@ -316,20 +380,18 @@ export const RouteComparison = memo(function RouteComparison({
                       <div className="route-name-wrap">
                         <strong>{rt.name}</strong>
                         {rt.recommended && !analysis.all_routes_no_travel && !s.unknown_miles && (
-                          <span className="tag-safest">Safest</span>
+                          <span className="rec-label">Recommended</span>
                         )}
-                        {rt.recommended && !analysis.all_routes_no_travel && s.unknown_miles > 0 && (
-                          <span className="tag-unknown">Partial</span>
-                        )}
-                        {s.no_travel_miles > 0 && <span className="tag-nt">No Travel</span>}
                       </div>
-                      <span className={`risk-pill ${RISK_BG_CLASS[s.max_risk_level] || ''}`}>
-                        {s.max_risk_label}
-                      </span>
+                      <RiskDisplay
+                        level={s.max_risk_level}
+                        label={s.max_risk_label}
+                        prefix="Peak"
+                      />
                     </div>
 
-                    <div className="route-meta-row">
-                      <span className="tabular">
+                    <div className="route-meta-row tabular">
+                      <span>
                         {s.total_miles.toFixed(1)} mi · {formatDuration(s.duration_minutes)} · {rt.checkpoints.length} stops
                       </span>
                       {isSelected && (
@@ -339,11 +401,16 @@ export const RouteComparison = memo(function RouteComparison({
                           rel="noreferrer"
                           className="maps-handoff"
                           onClick={(e) => e.stopPropagation()}
-                          title="Open route in Google Maps turn-by-turn navigation"
+                          title="Open route in Google Maps navigation"
                         >
-                          Maps <ExternalLink size={11} />
+                          Maps <ExternalLink size={12} />
                         </a>
                       )}
+                    </div>
+
+                    <div className="route-level-miles tabular">
+                      Low {s.low_miles.toFixed(1)} · Mod {s.moderate_miles.toFixed(1)} · High {s.high_miles.toFixed(1)} · Sev {s.severe_miles.toFixed(1)} · NT {s.no_travel_miles.toFixed(1)} mi
+                      {s.unknown_miles > 0 ? ` · Unk ${s.unknown_miles.toFixed(1)}` : ''}
                     </div>
 
                     <div
@@ -354,8 +421,7 @@ export const RouteComparison = memo(function RouteComparison({
                     >
                       {rt.checkpoints.map((cp) => {
                         const widthPct = Math.max(2, (cp.segment_miles / total) * 100);
-                        const color =
-                          cp.risk_level !== null ? RISK_COLORS[cp.risk_level] : '#94a3b8';
+                        const color = RISK_COLORS[cp.risk_level ?? -1] || TOKENS.color.unknown;
                         return (
                           <button
                             key={cp.index}
@@ -363,15 +429,19 @@ export const RouteComparison = memo(function RouteComparison({
                             className={`timeline-seg ${cp.risk_level === 4 ? 'timeline-nt' : ''}`}
                             style={{ width: `${widthPct}%`, backgroundColor: color }}
                             onClick={() => onFocusCheckpoint(cp, rt.id)}
-                            title={`Mi ${cp.mile_marker.toFixed(0)} · ${formatLocalTime(cp.eta_utc)} · ${cp.risk_label}`}
+                            title={`Mi ${cp.mile_marker.toFixed(0)} · ${formatZoneTime(cp.eta_utc, cp.timezone || originTz)} · ${cp.risk_label}`}
                           />
                         );
                       })}
                     </div>
 
                     <div className="timeline-axis tabular">
-                      <span>Mi 0 · {startEta ? shortClock(startEta) : 'Start'}</span>
-                      <span>Mi {s.total_miles.toFixed(0)} · {endEta ? shortClock(endEta) : 'End'}</span>
+                      <span>
+                        Mi 0 · {firstCp ? formatZoneTime(firstCp.eta_utc, firstCp.timezone || originTz, false) : 'Start'}
+                      </span>
+                      <span>
+                        Mi {s.total_miles.toFixed(0)} · {lastCp ? formatZoneTime(lastCp.eta_utc, lastCp.timezone || originTz, false) : 'End'}
+                      </span>
                     </div>
                   </div>
                 );
@@ -379,10 +449,8 @@ export const RouteComparison = memo(function RouteComparison({
             </div>
           </section>
 
-          {/* Corridor Wind & Precip SVG Curve */}
           <CorridorProfileChart route={activeRoute} onFocusCheckpoint={onFocusCheckpoint} />
 
-          {/* Clean Hairline Ranking Comparison Matrix */}
           <section className="section-block">
             <div className="section-head">
               <span>Why This Route Won</span>
@@ -426,9 +494,8 @@ export const RouteComparison = memo(function RouteComparison({
             </div>
           </section>
 
-          {/* Subtle 1-Line Best Departure Summary Link */}
           {bestDep && bestDep.windows.length > 0 && (
-            <section className="section-block timing-callout">
+            <section className="section-block">
               <div
                 className="timing-link-row"
                 role="button"
@@ -456,13 +523,14 @@ export const RouteComparison = memo(function RouteComparison({
       {activeTab === 'checkpoints' && (
         <div className="tab-panel">
           <div className="section-head">
-            <span>{activeRoute.name} Itinerary</span>
-            <span className="section-sub">Click stop to zoom &amp; view rule math</span>
+            <span>{activeRoute.name}</span>
+            <span className="section-sub">Tap row to focus map &amp; inspect math</span>
           </div>
           <div className="itinerary-list">
             {activeRoute.checkpoints.map((cp) => {
               const expanded = expandedStopId === cp.index;
-              const dotColor = cp.risk_level !== null ? RISK_COLORS[cp.risk_level] : '#94a3b8';
+              const dotColor = RISK_COLORS[cp.risk_level ?? -1] || TOKENS.color.unknown;
+              const cpTz = cp.timezone || originTz;
               const hasFreezingPrecip =
                 cp.weather_available &&
                 cp.temp_f !== null &&
@@ -492,7 +560,7 @@ export const RouteComparison = memo(function RouteComparison({
                     }}
                   >
                     <div className="itinerary-spine" aria-hidden="true">
-                      <span className="itinerary-dot" style={{ background: dotColor }} />
+                      <span className="itinerary-dot" style={{ backgroundColor: dotColor }} />
                     </div>
                     <div className="itinerary-main">
                       <div className="itinerary-top">
@@ -501,16 +569,17 @@ export const RouteComparison = memo(function RouteComparison({
                           <small> · {cp.segment_miles.toFixed(1)} mi seg</small>
                         </span>
                         <div className="itinerary-right">
-                          <span className={`risk-pill ${cp.risk_level !== null ? RISK_BG_CLASS[cp.risk_level] : ''}`}>
-                            {cp.risk_label}
-                            {cp.load_escalated ? ' +Load' : ''}
-                          </span>
+                          <RiskDisplay
+                            level={cp.risk_level}
+                            label={cp.risk_label}
+                            suffix={cp.load_escalated ? ' +Load' : undefined}
+                          />
                           <ChevronDown size={14} className={`chev-icon ${expanded ? 'rot-180' : ''}`} />
                         </div>
                       </div>
 
                       <div className="itinerary-sub tabular">
-                        {formatLocalTime(cp.eta_utc)} · {formatUtcTime(cp.eta_utc)} (+{cp.hours_from_departure.toFixed(1)}h)
+                        {formatZoneTime(cp.eta_utc, cpTz)} (+{cp.hours_from_departure.toFixed(1)}h)
                       </div>
 
                       {cp.weather_available && (
@@ -526,10 +595,10 @@ export const RouteComparison = memo(function RouteComparison({
                       {(hasFreezingPrecip || hasHighGust) && (
                         <div className="cp-advisories">
                           {hasFreezingPrecip && (
-                            <span className="advisory-tag advisory-ice">Freezing Precip ({cp.temp_f?.toFixed(0)}°F)</span>
+                            <span className="advisory-tag">Freezing precip ({cp.temp_f?.toFixed(0)}°F)</span>
                           )}
                           {hasHighGust && (
-                            <span className="advisory-tag advisory-gust">High-Profile Gust {cp.wind_gust_mph?.toFixed(0)} mph</span>
+                            <span className="advisory-tag">Gusts {cp.wind_gust_mph?.toFixed(0)} mph</span>
                           )}
                         </div>
                       )}
@@ -563,14 +632,15 @@ export const RouteComparison = memo(function RouteComparison({
                               <b>{analysis.load_weight_lb.toLocaleString()} lb</b>
                             </div>
                           </div>
-                          <div className="math-verdict">
+                          <div className="math-verdict tabular">
                             max({cp.wind_final_label}, {cp.rain_label}, {cp.snow_label}) ={' '}
                             <b>{cp.risk_label}</b> · {cp.reasons.join('; ')}
-                            {cp.precip_hour_utc && (
-                              <span className="muted">
-                                {' '}· Wind {formatUtcTime(cp.forecast_time_utc || cp.eta_utc)}, Precip bucket {formatUtcTime(cp.precip_hour_utc)}
-                              </span>
-                            )}
+                            <br />
+                            <span className="muted">
+                              ETA {formatUtcTime(cp.eta_utc)}
+                              {cp.precip_hour_utc &&
+                                ` · Wind bucket ${formatUtcTime(cp.forecast_time_utc || cp.eta_utc)} · Precip bucket ${formatUtcTime(cp.precip_hour_utc)}`}
+                            </span>
                           </div>
                         </>
                       ) : (
@@ -591,7 +661,7 @@ export const RouteComparison = memo(function RouteComparison({
             <>
               <div className="timing-hero">
                 <div className="section-head">
-                  <span>Best Departure Window (+0h to +48h)</span>
+                  <span>Departure Optimizer (+0h to +48h)</span>
                 </div>
                 <p className="timing-hero-summary">{bestDep.summary}</p>
                 {bestDep.improves_safety && bestDep.recommended_departure_utc && (
@@ -628,7 +698,7 @@ export const RouteComparison = memo(function RouteComparison({
                 {bestDep.windows.map((w) => {
                   const s = w.best_summary;
                   const isRec = w.offset_hours === bestDep.recommended_offset_hours;
-                  const riskColor = RISK_COLORS[s.max_risk_level] || '#64748b';
+                  const riskColor = RISK_COLORS[s.max_risk_level] || TOKENS.color.unknown;
                   const hazardNote = !w.complete_forecast
                     ? 'Beyond 48h forecast'
                     : s.no_travel_miles > 0
@@ -650,13 +720,13 @@ export const RouteComparison = memo(function RouteComparison({
                       }}
                     >
                       <div className="window-left">
-                        <span className="wc-dot" style={{ background: riskColor }} />
+                        <span className="wc-dot" style={{ backgroundColor: riskColor }} />
                         <strong className="tabular">{w.offset_hours === 0 ? 'Selected' : `+${w.offset_hours}h`}</strong>
-                        <span className="muted tabular">{formatLocalTime(w.departure_utc)}</span>
+                        <span className="muted tabular">{formatZoneTime(w.departure_utc, originTz)}</span>
                       </div>
                       <div className="window-right tabular">
                         <span>{hazardNote}</span>
-                        {isRec && <span className="tag-safest">Best</span>}
+                        {isRec && <span className="rec-label">Best</span>}
                       </div>
                     </button>
                   );
@@ -664,7 +734,9 @@ export const RouteComparison = memo(function RouteComparison({
               </div>
             </>
           ) : (
-            <p className="muted">No alternate departure windows computed for this trip.</p>
+            <div className="section-block">
+              <p className="muted">No alternate departure windows computed for this trip.</p>
+            </div>
           )}
         </div>
       )}

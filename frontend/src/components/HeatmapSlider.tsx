@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Layers, Pause, Play } from 'lucide-react';
+import { TOKENS } from '../tokens';
 import type { AnalyzeResponse } from '../types';
-import { formatLocalTime, formatUtcTime } from '../utils';
+import { formatZoneTime } from '../utils';
 
 interface Props {
   analysis: AnalyzeResponse | null;
@@ -11,6 +12,8 @@ interface Props {
   onTogglePlay: () => void;
   showHeatmap: boolean;
   onToggleHeatmap: () => void;
+  showWindArrows: boolean;
+  onToggleWindArrows: () => void;
   showRoutes: boolean;
   onToggleRoutes: () => void;
   showCheckpoints: boolean;
@@ -19,13 +22,13 @@ interface Props {
   onToggleRadar: () => void;
 }
 
-const LEGEND = [
-  ['#16a34a', 'Low', ''],
-  ['#eab308', 'Moderate', 'M'],
-  ['#f97316', 'High', 'H'],
-  ['#dc2626', 'Severe', 'S'],
-  ['#7f1d1d', 'No Travel', '!'],
-  ['#94a3b8', 'Unknown', '?'],
+const LEGEND_ITEMS = [
+  { color: TOKENS.color.low, label: 'Low', badge: false, hatched: false },
+  { color: TOKENS.color.moderate, label: 'Moderate', badge: false, hatched: false },
+  { color: TOKENS.color.high, label: 'High', badge: false, hatched: false },
+  { color: TOKENS.color.severe, label: 'Severe', badge: true, hatched: false },
+  { color: TOKENS.color.noTravel, label: 'No Travel', badge: true, hatched: true },
+  { color: TOKENS.color.unknown, label: 'Unknown', badge: false, hatched: false },
 ] as const;
 
 export function HeatmapSlider(props: Props) {
@@ -52,6 +55,7 @@ export function HeatmapSlider(props: Props) {
   }, [menuOpen]);
 
   const frame = analysis?.heatmap.hours.find((h) => h.hour_offset === sliderHour);
+  const anchorTz = analysis?.heatmap.anchor_timezone || analysis?.origin.timezone;
   let maxWind = 0;
   let maxPrecip = 0;
   if (frame) {
@@ -62,6 +66,8 @@ export function HeatmapSlider(props: Props) {
     }
   }
 
+  const atDepartureHour = sliderHour === 0;
+
   return (
     <div className="forecast-dock" ref={dockRef}>
       <button
@@ -69,17 +75,16 @@ export function HeatmapSlider(props: Props) {
         className="dock-play"
         onClick={onTogglePlay}
         aria-label={playing ? 'Pause forecast playback' : 'Play 48h forecast'}
+        disabled={!analysis}
       >
         {playing ? <Pause size={14} /> : <Play size={14} />}
       </button>
 
-      <div className="dock-time">
+      <div className="dock-time tabular">
         <strong>+{sliderHour}h</strong>
-        {frame && (
-          <span title={formatUtcTime(frame.timestamp_utc)}>
-            {formatLocalTime(frame.timestamp_utc)}
-          </span>
-        )}
+        <span>
+          {frame ? formatZoneTime(frame.timestamp_utc, anchorTz) : 'No trip loaded'}
+        </span>
       </div>
 
       <input
@@ -90,18 +95,24 @@ export function HeatmapSlider(props: Props) {
         value={sliderHour}
         onChange={(e) => onChangeHour(Number(e.target.value))}
         aria-label="0 to 48 hour forecast slider"
+        disabled={!analysis}
       />
 
       {analysis && (
-        <div className="dock-peak">
+        <div className="dock-peak tabular">
           Peak <b>{maxWind.toFixed(0)} mph</b>
           {maxPrecip > 0.01 ? ` · ${maxPrecip.toFixed(2)}″/hr` : ''}
         </div>
       )}
 
-      <div className="dock-dots" aria-hidden="true" title="Risk scale: Low to No Travel">
-        {LEGEND.map(([color, label]) => (
-          <i key={label} title={label} style={{ background: color }} />
+      <div className="dock-dots" aria-hidden="true" title="Low to No Travel">
+        {LEGEND_ITEMS.map((item) => (
+          <i
+            key={item.label}
+            title={item.label}
+            className={item.hatched ? 'dot-hatched' : ''}
+            style={{ backgroundColor: item.color }}
+          />
         ))}
       </div>
 
@@ -121,11 +132,28 @@ export function HeatmapSlider(props: Props) {
           <p className="dock-menu-title">Map Layers</p>
           <label>
             <input type="checkbox" checked={props.showHeatmap} onChange={props.onToggleHeatmap} />
-            Weather Heatmap
+            Corridor Risk Band
           </label>
-          <label title="Overlay live US NOAA NEXRAD precipitation radar">
-            <input type="checkbox" checked={props.showRadar} onChange={props.onToggleRadar} />
-            Live US Radar
+          <label>
+            <input type="checkbox" checked={props.showWindArrows} onChange={props.onToggleWindArrows} />
+            Wind Direction Arrows
+          </label>
+          <label
+            className={!atDepartureHour ? 'control-disabled' : ''}
+            title={
+              atDepartureHour
+                ? 'Live US NEXRAD Doppler radar (departure time only)'
+                : 'Live radar is available only at +0h'
+            }
+          >
+            <input
+              type="checkbox"
+              checked={props.showRadar && atDepartureHour}
+              disabled={!atDepartureHour}
+              onChange={props.onToggleRadar}
+            />
+            Live radar (now)
+            {!atDepartureHour && <span className="muted-inline"> · +0h only</span>}
           </label>
           <label>
             <input type="checkbox" checked={props.showRoutes} onChange={props.onToggleRoutes} />
@@ -136,17 +164,28 @@ export function HeatmapSlider(props: Props) {
             Checkpoints
           </label>
 
-          <p className="dock-menu-title">Risk Legend</p>
+          <p className="dock-menu-title">Risk Palette</p>
           <div className="dock-legend-grid">
-            {LEGEND.map(([color, label, code]) => (
-              <span key={label} className="dock-legend-row">
-                <i style={{ background: color }}>{code}</i> {label}
+            {LEGEND_ITEMS.map((item) => (
+              <span key={item.label} className="dock-legend-row">
+                {item.badge ? (
+                  <span
+                    className={`risk-badge-sm ${item.hatched ? 'risk-notravel' : 'risk-severe'}`}
+                  >
+                    {item.label}
+                  </span>
+                ) : (
+                  <span className="risk-inline">
+                    <i className="risk-dot" style={{ backgroundColor: item.color }} />
+                    {item.label}
+                  </span>
+                )}
               </span>
             ))}
           </div>
 
           <p className="dock-attribution">
-            Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> &amp;{' '}
+            Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> ·{' '}
             <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OSM</a> ·{' '}
             Valhalla · <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> ·{' '}
             <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> ·{' '}

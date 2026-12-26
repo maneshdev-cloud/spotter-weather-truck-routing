@@ -22,10 +22,6 @@ export async function pingHealthOnce(): Promise<boolean> {
   }
 }
 
-/**
- * Wait gracefully for a sleeping Render free-tier server to wake up (up to ~60s),
- * notifying `onWaking()` so the UI shows a friendly waking banner instead of an error.
- */
 export async function waitForBackendWakeup(onWaking: (waking: boolean) => void): Promise<boolean> {
   const fastTimer = window.setTimeout(() => onWaking(true), 1200);
   const firstOk = await pingHealthOnce();
@@ -47,12 +43,20 @@ export async function waitForBackendWakeup(onWaking: (waking: boolean) => void):
   return false;
 }
 
-export async function geocodeSearch(query: string): Promise<PlaceOption[]> {
-  if (query.trim().length < 2) return [];
+export interface GeocodeSearchResult {
+  results: PlaceOption[];
+  non_us_message: string | null;
+}
+
+export async function geocodeSearch(query: string): Promise<GeocodeSearchResult> {
+  if (query.trim().length < 2) return { results: [], non_us_message: null };
   const res = await fetch(apiUrl(`/api/geocode?q=${encodeURIComponent(query)}`));
-  if (!res.ok) return [];
+  if (!res.ok) return { results: [], non_us_message: null };
   const data = await res.json();
-  return data.results || [];
+  return {
+    results: data.results || [],
+    non_us_message: data.non_us_message || null,
+  };
 }
 
 export async function analyzeRoutes(
@@ -67,7 +71,6 @@ export async function analyzeRoutes(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      // Render cold-start proxy can emit 502/503/504 briefly while Gunicorn boots
       if ([502, 503, 504].includes(res.status) && attempt < 2) {
         onWaking?.(true);
         await new Promise((r) => window.setTimeout(r, 3500));

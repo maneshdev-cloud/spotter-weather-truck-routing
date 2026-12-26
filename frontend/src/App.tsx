@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpDown,
   BookOpen,
   Check,
@@ -17,35 +18,43 @@ import { HeatmapSlider } from './components/HeatmapSlider';
 import { LocationInput } from './components/LocationInput';
 import { MapView } from './components/MapView';
 import { RouteComparison } from './components/RouteComparison';
+import { TOKENS } from './tokens';
 import type { AnalyzeResponse, Checkpoint } from './types';
-import { toLocalDateTimeInputValue } from './utils';
+import {
+  formatDateTimeInputInZone,
+  formatPlainRecommendation,
+  getZoneAbbr,
+} from './utils';
 
 const PRESETS = [
   {
-    short: 'Cleveland–Buffalo',
+    short: 'Example: Cleveland → Buffalo',
     origin: 'Cleveland, OH',
     originLat: 41.4993,
     originLon: -81.6944,
+    originTz: 'America/New_York',
     destination: 'Buffalo, NY',
     destLat: 42.8864,
     destLon: -78.8784,
     load: 42000,
   },
   {
-    short: 'Sac–Reno',
+    short: 'Example: Sacramento → Reno',
     origin: 'Sacramento, CA',
     originLat: 38.5816,
     originLon: -121.4944,
+    originTz: 'America/Los_Angeles',
     destination: 'Reno, NV',
     destLat: 39.5296,
     destLon: -119.8138,
     load: 36000,
   },
   {
-    short: 'Chicago–Dallas',
+    short: 'Example: Chicago → Dallas',
     origin: 'Chicago, IL',
     originLat: 41.8781,
     originLon: -87.6298,
+    originTz: 'America/Chicago',
     destination: 'Dallas, TX',
     destLat: 32.7767,
     destLon: -96.797,
@@ -59,42 +68,37 @@ function readInitialUrlParams() {
   const o = sp.get('origin')?.trim();
   const d = sp.get('dest')?.trim();
   if (!o || !d) return null;
-  const load = Number(sp.get('load'));
+  const rawLoad = sp.get('load')?.trim();
+  const load = rawLoad && Number.isFinite(Number(rawLoad)) ? rawLoad : '';
   const rawSp = Number(sp.get('spacing'));
   const validSp: 10 | 25 | 50 = rawSp === 10 || rawSp === 50 ? rawSp : 25;
-  return {
-    origin: o,
-    dest: d,
-    load: Number.isFinite(load) && load >= 0 && load <= 120000 ? String(load) : '42000',
-    spacing: validSp,
-  };
+  const dep = sp.get('dep')?.trim() || '';
+  const route = sp.get('route')?.trim() || '';
+  return { origin: o, dest: d, load, spacing: validSp, dep, route };
 }
 
 export function App() {
   const urlInit = useRef(readInitialUrlParams());
-  const [originText, setOriginText] = useState(
-    () => urlInit.current?.origin || 'Cleveland, OH'
-  );
-  const [originCoords, setOriginCoords] = useState<{ lat: number; lon: number } | null>(() =>
-    urlInit.current ? null : { lat: 41.4993, lon: -81.6944 }
-  );
-  const [destText, setDestText] = useState(
-    () => urlInit.current?.dest || 'Buffalo, NY'
-  );
-  const [destCoords, setDestCoords] = useState<{ lat: number; lon: number } | null>(() =>
-    urlInit.current ? null : { lat: 42.8864, lon: -78.8784 }
-  );
 
-  const [departureLocal, setDepartureLocal] = useState(() =>
-    toLocalDateTimeInputValue(new Date())
-  );
-  const [loadWeight, setLoadWeight] = useState<string>(
-    () => urlInit.current?.load || '42000'
-  );
-  const [spacing, setSpacing] = useState<10 | 25 | 50>(
-    () => urlInit.current?.spacing || 25
-  );
+  const [originText, setOriginText] = useState(() => urlInit.current?.origin || '');
+  const [originCoords, setOriginCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [originTz, setOriginTz] = useState<string>('');
 
+  const [destText, setDestText] = useState(() => urlInit.current?.dest || '');
+  const [destCoords, setDestCoords] = useState<{ lat: number; lon: number } | null>(null);
+
+  const [departureLocal, setDepartureLocal] = useState(() => {
+    const dep = urlInit.current?.dep;
+    if (dep && !dep.endsWith('Z') && !dep.includes('+')) return dep.slice(0, 16);
+    if (dep) return formatDateTimeInputInZone(new Date(dep), 'America/New_York');
+    return '';
+  });
+  const [nowRequested, setNowRequested] = useState(false);
+
+  const [loadWeight, setLoadWeight] = useState<string>(() => urlInit.current?.load || '');
+  const [spacing, setSpacing] = useState<10 | 25 | 50>(() => urlInit.current?.spacing || 25);
+
+  const [submittedAttempt, setSubmittedAttempt] = useState(false);
   const [backendWaking, setBackendWaking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,23 +113,65 @@ export function App() {
   const [sliderHour, setSliderHour] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [showHeatmap, setShowHeatmap] = useState(true);
+  const [showWindArrows, setShowWindArrows] = useState(true);
   const [showRoutes, setShowRoutes] = useState(true);
   const [showCheckpoints, setShowCheckpoints] = useState(true);
   const [showRadar, setShowRadar] = useState(false);
 
   const requestIdRef = useRef(0);
-  const runAnalysisRef = useRef<(overrides?: {
-    origin?: string;
-    originCoords?: { lat: number; lon: number } | null;
-    destination?: string;
-    destCoords?: { lat: number; lon: number } | null;
-    load?: number;
-    depIso?: string;
-  }) => Promise<void>>(async () => {});
+  const runAnalysisRef = useRef<
+    (overrides?: {
+      origin?: string;
+      originCoords?: { lat: number; lon: number } | null;
+      originTz?: string;
+      destination?: string;
+      destCoords?: { lat: number; lon: number } | null;
+      load?: number;
+      depIso?: string;
+      depLocal?: string;
+      spacingOverride?: 10 | 25 | 50;
+      preferredRouteId?: string;
+    }) => Promise<void>
+  >(async () => {});
   runAnalysisRef.current = runAnalysis;
 
+  const syncUrlParams = useCallback(
+    (params: {
+      origin: string;
+      dest: string;
+      depUtc: string;
+      load: string;
+      sp: 10 | 25 | 50;
+      routeId?: string;
+    }) => {
+      if (typeof window === 'undefined' || !params.origin || !params.dest) return;
+      const sp = new URLSearchParams({
+        origin: params.origin,
+        dest: params.dest,
+        dep: params.depUtc,
+        load: params.load,
+        spacing: String(params.sp),
+      });
+      if (params.routeId) sp.set('route', params.routeId);
+      window.history.replaceState(null, '', `?${sp.toString()}`);
+    },
+    []
+  );
+
+  // Only auto-run on load if a shared trip already lives in the URL query string
   useEffect(() => {
     let active = true;
+    const init = urlInit.current;
+    if (!init) {
+      // Quietly pre-warm backend health check without blocking or auto-running a default trip
+      waitForBackendWakeup((w) => {
+        if (active) setBackendWaking(w);
+      }).catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
+
     (async () => {
       const awake = await waitForBackendWakeup((w) => {
         if (active) setBackendWaking(w);
@@ -136,13 +182,27 @@ export function App() {
         return;
       }
       if (requestIdRef.current === 0) {
-        runAnalysis();
+        const initLoad = init.load ? Number(init.load) : 35000;
+        if (!init.load) setLoadWeight(String(initLoad));
+        if (!init.dep) {
+          const nowLocal = formatDateTimeInputInZone(new Date());
+          setDepartureLocal(nowLocal);
+          setNowRequested(true);
+        }
+        runAnalysisRef.current({
+          origin: init.origin,
+          destination: init.dest,
+          load: initLoad,
+          depIso: init.dep || new Date().toISOString(),
+          spacingOverride: init.spacing,
+          preferredRouteId: init.route || undefined,
+        });
       }
     })();
+
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -165,49 +225,95 @@ export function App() {
   async function runAnalysis(overrides?: {
     origin?: string;
     originCoords?: { lat: number; lon: number } | null;
+    originTz?: string;
     destination?: string;
     destCoords?: { lat: number; lon: number } | null;
     load?: number;
     depIso?: string;
+    depLocal?: string;
+    spacingOverride?: 10 | 25 | 50;
+    preferredRouteId?: string;
   }) {
+    setSubmittedAttempt(true);
+    const oText = (overrides?.origin ?? originText).trim();
+    const dText = (overrides?.destination ?? destText).trim();
+    const wStr = overrides?.load !== undefined ? String(overrides.load) : loadWeight.trim();
+    const dLocal = overrides?.depLocal ?? departureLocal.trim();
+    const spVal = overrides?.spacingOverride ?? spacing;
+
+    if (!oText || !dText || !wStr || (!overrides?.depIso && !dLocal)) {
+      setError('Enter origin, destination, departure time, and load weight to run analysis.');
+      return;
+    }
+
+    const wVal = Number(wStr);
+    if (!Number.isFinite(wVal) || wVal < 0) {
+      setError('Enter a valid non-negative load weight in pounds.');
+      return;
+    }
+    if (wVal > 250000) {
+      setError('Maximum supported permitted load weight is 250,000 lb.');
+      return;
+    }
+
     const reqId = ++requestIdRef.current;
     setError(null);
     setPlaying(false);
     setLoading(true);
     try {
-      const oText = overrides?.origin ?? originText;
-      const dText = overrides?.destination ?? destText;
-      const oCoords = overrides?.originCoords !== undefined ? overrides.originCoords : originCoords;
+      const oCoords =
+        overrides?.originCoords !== undefined ? overrides.originCoords : originCoords;
       const dCoords = overrides?.destCoords !== undefined ? overrides.destCoords : destCoords;
-      const wVal = overrides?.load ?? Number(loadWeight || 0);
-      const depDate = overrides?.depIso
-        ? new Date(overrides.depIso)
-        : new Date(departureLocal);
 
-      if (Number.isNaN(depDate.getTime())) {
-        throw new Error('Please choose a valid departure date and time.');
+      const payload: Parameters<typeof analyzeRoutes>[0] = {
+        origin: oText,
+        destination: dText,
+        origin_lat: oCoords?.lat,
+        origin_lon: oCoords?.lon,
+        dest_lat: dCoords?.lat,
+        dest_lon: dCoords?.lon,
+        load_weight_lb: wVal,
+        spacing_miles: spVal,
+      };
+
+      if (overrides?.depIso) {
+        payload.departure_time = overrides.depIso;
+      } else if (nowRequested && !overrides?.depLocal) {
+        payload.departure_time = new Date().toISOString();
+      } else {
+        payload.departure_local = dLocal;
       }
 
-      const data = await analyzeRoutes(
-        {
-          origin: oText,
-          destination: dText,
-          origin_lat: oCoords?.lat,
-          origin_lon: oCoords?.lon,
-          dest_lat: dCoords?.lat,
-          dest_lon: dCoords?.lon,
-          departure_time: depDate.toISOString(),
-          load_weight_lb: wVal,
-          spacing_miles: spacing,
-        },
-        (w) => setBackendWaking(w)
-      );
-
+      const data = await analyzeRoutes(payload, (w) => setBackendWaking(w));
       if (reqId !== requestIdRef.current) return;
+
+      const resolvedOriginTz = data.origin.timezone || overrides?.originTz || 'America/New_York';
+      setOriginTz(resolvedOriginTz);
+      setDepartureLocal(formatDateTimeInputInZone(new Date(data.departure_utc), resolvedOriginTz));
+      setNowRequested(false);
       setAnalysis(data);
-      setSelectedRouteId(data.recommended_route_id || data.routes[0]?.id || '');
+
+      const chosenId =
+        overrides?.preferredRouteId &&
+        data.routes.some((r) => r.id === overrides.preferredRouteId)
+          ? overrides.preferredRouteId
+          : data.recommended_route_id || data.routes[0]?.id || '';
+      setSelectedRouteId(chosenId);
       setFocusedCheckpoint(null);
       setSliderHour(0);
+
+      syncUrlParams({
+        origin: oText,
+        dest: dText,
+        depUtc: data.departure_utc,
+        load: String(wVal),
+        sp: spVal,
+        routeId: chosenId,
+      });
+
+      if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+        setMobileTab('map');
+      }
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to analyze routes.');
@@ -218,20 +324,52 @@ export function App() {
     }
   }
 
-  const handleApplySuggestedDeparture = useCallback((isoUtc: string) => {
-    const dt = new Date(isoUtc);
-    if (Number.isNaN(dt.getTime())) return;
-    setDepartureLocal(toLocalDateTimeInputValue(dt));
-    runAnalysisRef.current({ depIso: isoUtc });
-  }, []);
+  function handleNowClick() {
+    setNowRequested(true);
+    setDepartureLocal(formatDateTimeInputInZone(new Date(), originTz || undefined));
+    setError(null);
+  }
 
-  const handleFocusCheckpoint = useCallback((cp: Checkpoint, routeId?: string) => {
-    if (routeId) setSelectedRouteId(routeId);
-    setFocusedCheckpoint({ ...cp });
-    setMobileTab('map');
-  }, []);
+  const handleSelectRoute = useCallback(
+    (routeId: string) => {
+      setSelectedRouteId(routeId);
+      if (analysis) {
+        syncUrlParams({
+          origin: originText.trim() || analysis.origin.label,
+          dest: destText.trim() || analysis.destination.label,
+          depUtc: analysis.departure_utc,
+          load: String(analysis.load_weight_lb),
+          sp: analysis.spacing_miles,
+          routeId,
+        });
+      }
+    },
+    [analysis, originText, destText, syncUrlParams]
+  );
+
+  const handleApplySuggestedDeparture = useCallback(
+    (isoUtc: string) => {
+      const dt = new Date(isoUtc);
+      if (Number.isNaN(dt.getTime())) return;
+      const tz = originTz || analysis?.origin.timezone || 'America/New_York';
+      setNowRequested(false);
+      setDepartureLocal(formatDateTimeInputInZone(dt, tz));
+      runAnalysisRef.current({ depIso: isoUtc, preferredRouteId: selectedRouteId });
+    },
+    [originTz, analysis, selectedRouteId]
+  );
+
+  const handleFocusCheckpoint = useCallback(
+    (cp: Checkpoint, routeId?: string) => {
+      if (routeId) handleSelectRoute(routeId);
+      setFocusedCheckpoint({ ...cp });
+      setMobileTab('map');
+    },
+    [handleSelectRoute]
+  );
 
   const handleToggleHeatmap = useCallback(() => setShowHeatmap((v) => !v), []);
+  const handleToggleWindArrows = useCallback(() => setShowWindArrows((v) => !v), []);
   const handleToggleRoutes = useCallback(() => setShowRoutes((v) => !v), []);
   const handleToggleCheckpoints = useCallback(() => setShowCheckpoints((v) => !v), []);
   const handleToggleRadar = useCallback(() => setShowRadar((v) => !v), []);
@@ -242,14 +380,18 @@ export function App() {
   }, []);
 
   function handleShareTrip() {
-    const sp = new URLSearchParams({
-      origin: originText.trim(),
-      dest: destText.trim(),
-      load: String(loadWeight || '42000'),
-      spacing: String(spacing),
-    });
-    const url = `${window.location.origin}${window.location.pathname}?${sp.toString()}`;
-    window.history.replaceState(null, '', `?${sp.toString()}`);
+    const depToShare = analysis?.departure_utc || departureLocal.trim();
+    const sp = new URLSearchParams();
+    if (originText.trim()) sp.set('origin', originText.trim());
+    if (destText.trim()) sp.set('dest', destText.trim());
+    if (depToShare) sp.set('dep', depToShare);
+    if (loadWeight.trim()) sp.set('load', loadWeight.trim());
+    sp.set('spacing', String(spacing));
+    if (selectedRouteId) sp.set('route', selectedRouteId);
+
+    const qs = sp.toString();
+    const url = `${window.location.origin}${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(url).catch(() => {});
     }
@@ -262,7 +404,21 @@ export function App() {
     setDestText(originText);
     setOriginCoords(destCoords);
     setDestCoords(originCoords);
+    setOriginTz('');
   }
+
+  const parsedLoadNum = Number(loadWeight);
+  const overweightWarning =
+    loadWeight.trim() !== '' && Number.isFinite(parsedLoadNum) && parsedLoadNum > 80000;
+  const originTzAbbr = originTz ? getZoneAbbr(new Date(), originTz) : '';
+  const plainVerdict = analysis ? formatPlainRecommendation(analysis) : null;
+  const verdictBorderColor = analysis
+    ? analysis.all_routes_no_travel
+      ? TOKENS.color.noTravel
+      : analysis.recommended_has_unknown
+      ? TOKENS.color.high
+      : TOKENS.color.low
+    : TOKENS.color.accent;
 
   return (
     <div className="app-shell">
@@ -321,6 +477,7 @@ export function App() {
 
         <form
           className="composer"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
             runAnalysis();
@@ -328,16 +485,23 @@ export function App() {
         >
           <div className="route-inputs-card">
             <LocationInput
-              label="Origin"
-              placeholder="Origin city, state"
+              label="Origin (US)"
+              placeholder="City, ST or US address"
               value={originText}
+              invalid={submittedAttempt && !originText.trim()}
               onChangeText={(txt) => {
                 setOriginText(txt);
                 setOriginCoords(null);
+                setOriginTz('');
               }}
               onSelectPlace={(pl) => {
                 setOriginText(pl.label);
                 setOriginCoords({ lat: pl.lat, lon: pl.lon });
+                const tz = pl.timezone || '';
+                setOriginTz(tz);
+                if (nowRequested && tz) {
+                  setDepartureLocal(formatDateTimeInputInZone(new Date(), tz));
+                }
               }}
             />
             <div className="route-inputs-divider">
@@ -352,9 +516,10 @@ export function App() {
               </button>
             </div>
             <LocationInput
-              label="Destination"
-              placeholder="Destination city, state"
+              label="Destination (US)"
+              placeholder="City, ST or US address"
               value={destText}
+              invalid={submittedAttempt && !destText.trim()}
               onChangeText={(txt) => {
                 setDestText(txt);
                 setDestCoords(null);
@@ -367,27 +532,38 @@ export function App() {
           </div>
 
           <div className="composer-params">
-            <label className="param-field">
-              <span>Depart (Local)</span>
+            <div className={`param-field ${submittedAttempt && !departureLocal.trim() ? 'field-invalid' : ''}`}>
+              <div className="param-label-row">
+                <span>Depart {originTzAbbr ? `(${originTzAbbr})` : '(Origin TZ)'}</span>
+                <button type="button" className="now-chip" onClick={handleNowClick}>
+                  Now
+                </button>
+              </div>
               <input
                 type="datetime-local"
                 value={departureLocal}
-                onChange={(e) => setDepartureLocal(e.target.value)}
+                onChange={(e) => {
+                  setNowRequested(false);
+                  setDepartureLocal(e.target.value);
+                }}
               />
-            </label>
-            <label className="param-field">
+            </div>
+
+            <label className={`param-field ${submittedAttempt && !loadWeight.trim() ? 'field-invalid' : ''}`}>
               <span>Load (lb)</span>
               <input
                 type="number"
                 min={0}
-                max={120000}
+                max={250000}
                 step={500}
+                placeholder="e.g. 35000"
                 value={loadWeight}
                 onChange={(e) => setLoadWeight(e.target.value)}
               />
             </label>
+
             <label className="param-field">
-              <span>Interval</span>
+              <span>Spacing</span>
               <select
                 value={spacing}
                 onChange={(e) => setSpacing(Number(e.target.value) as 10 | 25 | 50)}
@@ -399,6 +575,15 @@ export function App() {
             </label>
           </div>
 
+          {overweightWarning && (
+            <div className="inline-warn-note">
+              <AlertTriangle size={14} />
+              <span>
+                Over 80,000 lb US gross weight threshold (permitted load) — still computing weather &amp; wind rules.
+              </span>
+            </div>
+          )}
+
           <button type="submit" className="submit-btn" disabled={loading}>
             {loading ? (
               <>
@@ -409,36 +594,44 @@ export function App() {
             )}
           </button>
 
-          <div className="examples-strip">
-            <span className="muted">Examples:</span>
-            {PRESETS.map((p, idx) => (
-              <span key={p.short} className="example-entry">
-                {idx > 0 && <span className="sep">·</span>}
+          <div className="examples-block">
+            <div className="examples-chips">
+              {PRESETS.map((p) => (
                 <button
+                  key={p.short}
                   type="button"
-                  className="example-link"
+                  className="example-chip"
                   onClick={() => {
+                    const depStr = formatDateTimeInputInZone(new Date(), p.originTz);
+                    setSubmittedAttempt(false);
                     setOriginText(p.origin);
                     setOriginCoords({ lat: p.originLat, lon: p.originLon });
+                    setOriginTz(p.originTz);
                     setDestText(p.destination);
                     setDestCoords({ lat: p.destLat, lon: p.destLon });
+                    setDepartureLocal(depStr);
+                    setNowRequested(true);
                     setLoadWeight(String(p.load));
                     runAnalysis({
                       origin: p.origin,
                       originCoords: { lat: p.originLat, lon: p.originLon },
+                      originTz: p.originTz,
                       destination: p.destination,
                       destCoords: { lat: p.destLat, lon: p.destLon },
                       load: p.load,
+                      depLocal: depStr,
                     });
                   }}
                 >
                   {p.short}
                 </button>
-              </span>
-            ))}
+              ))}
+            </div>
           </div>
 
-          <p className="hos-note">ETAs assume nonstop truck driving; HOS breaks are not modeled.</p>
+          <p className="hos-note">
+            ETAs assume nonstop truck driving; HOS breaks are not modeled.
+          </p>
         </form>
 
         {backendWaking && (
@@ -454,7 +647,7 @@ export function App() {
           <RouteComparison
             analysis={analysis}
             selectedRouteId={selectedRouteId}
-            onSelectRoute={setSelectedRouteId}
+            onSelectRoute={handleSelectRoute}
             onFocusCheckpoint={handleFocusCheckpoint}
             onApplyDeparture={handleApplySuggestedDeparture}
           />
@@ -471,30 +664,27 @@ export function App() {
       </aside>
 
       <main className={`map-pane ${mobileTab === 'routes' ? 'mobile-hidden' : ''}`}>
-        {analysis && analysis.routes.length > 0 && (
-          <div className={`verdict-pill ${analysis.all_routes_no_travel ? 'verdict-danger' : ''}`}>
-            <div className="verdict-pill-head">
-              <span
-                className="verdict-dot"
-                style={{
-                  background: analysis.all_routes_no_travel
-                    ? '#dc2626'
-                    : analysis.recommended_has_unknown
-                    ? '#f59e0b'
-                    : '#16a34a',
-                }}
-              />
-              <strong>
-                {analysis.all_routes_no_travel
-                  ? `Do Not Depart — Least Bad: ${analysis.routes[0]?.name}`
-                  : analysis.recommended_has_unknown
-                  ? `Incomplete Forecast: ${analysis.routes[0]?.name}`
-                  : `Recommended: ${analysis.routes[0]?.name}`}
-              </strong>
+        {!analysis && !loading && !error && (
+          <div className="empty-map-prompt">
+            <strong>Ready to analyze a US truck trip</strong>
+            <p>
+              Enter an origin, destination, departure time (in origin&apos;s local zone), and load weight—or click any <b>Example</b> trip—to compare 3 routes and 48-hour forecast weather.
+            </p>
+          </div>
+        )}
+
+        {analysis && plainVerdict && (
+          <div
+            className="verdict-card"
+            style={{ borderLeftColor: verdictBorderColor }}
+          >
+            <div className="verdict-head">
+              <span className="verdict-dot" style={{ backgroundColor: verdictBorderColor }} />
+              <strong>{plainVerdict.headline}</strong>
               {!analysis.all_routes_no_travel && (
                 <button
                   type="button"
-                  aria-label={verdictCollapsed ? 'Show winning rationale' : 'Hide winning rationale'}
+                  aria-label={verdictCollapsed ? 'Show winning summary' : 'Hide winning summary'}
                   onClick={() => setVerdictCollapsed((v) => !v)}
                 >
                   {verdictCollapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
@@ -502,10 +692,7 @@ export function App() {
               )}
             </div>
             {(!verdictCollapsed || analysis.all_routes_no_travel) && (
-              <div className="verdict-body">
-                <p>{analysis.explanation}</p>
-                <span className="verdict-rule">{analysis.deciding_rule}</span>
-              </div>
+              <p className="verdict-detail">{plainVerdict.detail}</p>
             )}
           </div>
         )}
@@ -513,9 +700,10 @@ export function App() {
         <MapView
           analysis={analysis}
           selectedRouteId={selectedRouteId}
-          onSelectRoute={setSelectedRouteId}
+          onSelectRoute={handleSelectRoute}
           sliderHour={sliderHour}
           showHeatmap={showHeatmap}
+          showWindArrows={showWindArrows}
           showRoutes={showRoutes}
           showCheckpoints={showCheckpoints}
           showRadar={showRadar}
@@ -530,6 +718,8 @@ export function App() {
           onTogglePlay={handleTogglePlay}
           showHeatmap={showHeatmap}
           onToggleHeatmap={handleToggleHeatmap}
+          showWindArrows={showWindArrows}
+          onToggleWindArrows={handleToggleWindArrows}
           showRoutes={showRoutes}
           onToggleRoutes={handleToggleRoutes}
           showCheckpoints={showCheckpoints}
@@ -540,15 +730,26 @@ export function App() {
       </main>
 
       {rulesOpen && (
-        <div className="modal-backdrop" onClick={() => setRulesOpen(false)} role="dialog" aria-modal="true" aria-label="Risk and ranking rules">
+        <div
+          className="modal-backdrop"
+          onClick={() => setRulesOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Risk and ranking rules"
+        >
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <strong>Truck Weather Risk &amp; Ranking Rules</strong>
-              <button type="button" className="icon-ghost-btn" onClick={() => setRulesOpen(false)} aria-label="Close rules">
+              <button
+                type="button"
+                className="icon-ghost-btn"
+                onClick={() => setRulesOpen(false)}
+                aria-label="Close rules"
+              >
                 <X size={16} />
               </button>
             </div>
-            <table className="rules-table">
+            <table className="rules-table tabular">
               <thead>
                 <tr>
                   <th>Level</th>
@@ -567,8 +768,8 @@ export function App() {
             </table>
             <ul className="rules-notes">
               <li><b>Load escalation:</b> Wind 35–&lt;45 mph with load &gt;40,000 lb → <b>Severe</b>. Wind 45–&lt;55 mph with load &gt;30,000 lb → <b>No Travel</b>.</li>
-              <li><b>Missing forecasts:</b> Reported strictly as <b>Unknown</b>, never assumed safe.</li>
-              <li><b>Ranking order:</b> Fewest No Travel mi → Severe mi → High mi → Lowest distance-weighted avg risk → Shortest drive time.</li>
+              <li><b>Missing forecasts:</b> Marked <b>Unknown</b>, never treated as safe.</li>
+              <li><b>Ranking order:</b> Fewest No Travel miles → Severe miles → High miles → Lowest distance-weighted average risk → Shortest drive time.</li>
             </ul>
           </div>
         </div>

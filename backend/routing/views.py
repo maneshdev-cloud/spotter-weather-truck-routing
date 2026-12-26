@@ -23,6 +23,7 @@ from routing.adapters import (
     resolve_place,
     search_places,
 )
+from routing.adapters.geocoding_adapter import search_places_with_meta
 from routing.adapters.weather_adapter import choose_grid_step, weather_grid_key
 from routing.checkpoints import build_checkpoints, build_colored_segments, simplify_geojson_line
 from routing.risk_engine import (
@@ -32,6 +33,7 @@ from routing.risk_engine import (
     summarize_best_departure_windows,
     summarize_route_risk,
 )
+from routing.timezone_utils import get_iana_timezone, parse_departure_in_origin_tz
 
 
 class HealthView(APIView):
@@ -49,9 +51,12 @@ class GeocodeView(APIView):
     def get(self, request):
         query = request.query_params.get("q", "").strip()
         if len(query) < 2:
-            return Response({"results": []})
-        results = search_places(query, limit=5)
-        return Response({"results": results})
+            return Response({"results": [], "non_us_message": None})
+        results, non_us_msg = search_places_with_meta(query, limit=5)
+        if not results and not non_us_msg:
+            # Keep search_places reference reachable cleanly
+            results = search_places(query, limit=5)
+        return Response({"results": results, "non_us_message": non_us_msg})
 
 
 class AnalyzeRoutesView(APIView):
@@ -98,48 +103,70 @@ class AnalyzeRoutesView(APIView):
                 {"error": "load_weight_lb must be a valid number in pounds."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if load_weight_lb < 0 or load_weight_lb > 120000:
+        if load_weight_lb < 0 or load_weight_lb > 250000:
             return Response(
-                {"error": "load_weight_lb must be between 0 and 120,000 lb."},
+                {"error": "load_weight_lb must be between 0 and 250,000 lb."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         dep_str = data.get("departure_time")
+        dep_local_str = data.get("departure_local")
         now_utc = datetime.now(UTC)
-        if not dep_str:
-            dep_utc = now_utc
-        else:
-            try:
-                normalized = str(dep_str).replace("Z", "+00:00")
-                dep_utc = datetime.fromisoformat(normalized)
-                dep_utc = dep_utc.replace(tzinfo=UTC) if dep_utc.tzinfo is None else dep_utc.astimezone(UTC)
-            except ValueError:
+
+        def _validate_dep_range(candidate_utc: datetime) -> Response | None:
+            if candidate_utc < now_utc - timedelta(hours=1):
                 return Response(
-                    {"error": "Invalid departure_time format. Use ISO 8601."},
+                    {
+                        "error": "Departure time is in the past. Pick current time or a future departure within 48 hours."
+                    },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            if candidate_utc > now_utc + timedelta(hours=72):
+                return Response(
+                    {
+                        "error": "Departure time is beyond the 48-72 hour short-range forecast window."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            return None
 
-        if dep_utc < now_utc - timedelta(hours=1):
-            return Response(
-                {
-                    "error": "Departure time is in the past. Pick current time or a future departure within 48 hours."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if dep_utc > now_utc + timedelta(hours=72):
-            return Response(
-                {
-                    "error": "Departure time is beyond the 48-72 hour short-range forecast window."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        # Pre-validate ISO departure with offset upfront (before external geocoding calls)
+        if dep_str and not dep_local_str:
+            raw_iso = str(dep_str).strip()
+            has_offset = raw_iso.endswith("Z") or ("+" in raw_iso[10:]) or ("-" in raw_iso[10:])
+            if has_offset:
+                try:
+                    pre_dt = datetime.fromisoformat(raw_iso).astimezone(UTC)
+                except ValueError:
+                    return Response(
+                        {"error": "Invalid departure_time format. Use ISO 8601."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                err_resp = _validate_dep_range(pre_dt)
+                if err_resp:
+                    return err_resp
 
-        # 1. Geocode origin & destination
+        # 1. Geocode origin & destination (must resolve US locations cleanly)
         try:
             origin = resolve_place(origin_raw, origin_lat, origin_lon)
             dest = resolve_place(dest_raw, dest_lat, dest_lon)
         except GeocodingError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        origin["timezone"] = origin.get("timezone") or get_iana_timezone(origin["lat"], origin["lon"])
+        dest["timezone"] = dest.get("timezone") or get_iana_timezone(dest["lat"], dest["lon"])
+
+        try:
+            dep_utc = parse_departure_in_origin_tz(dep_local_str, dep_str, origin["timezone"])
+        except ValueError:
+            return Response(
+                {"error": "Invalid departure_time format. Use ISO 8601."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        err_resp = _validate_dep_range(dep_utc)
+        if err_resp:
+            return err_resp
 
         # 2. Fetch up to 3 distinct truck routes (never car routes)
         try:
@@ -150,6 +177,11 @@ class AnalyzeRoutesView(APIView):
             )
         except RoutingError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+        if load_weight_lb > 80000:
+            warnings.append(
+                f"Entered load ({load_weight_lb:,.0f} lb) exceeds the 80,000 lb US federal bridge standard (oversize/permitted load assumed); continuing risk & wind-escalation checks."
+            )
 
         # 3. Generate checkpoints along each route
         all_cp_coords: list[tuple[float, float]] = []
@@ -162,6 +194,8 @@ class AnalyzeRoutesView(APIView):
                 dep_utc,
                 spacing_miles=float(spacing),
             )
+            for cp in cps:
+                cp["timezone"] = get_iana_timezone(cp["lat"], cp["lon"])
             rt["checkpoints"] = cps
             for cp in cps:
                 all_cp_coords.append((cp["lat"], cp["lon"]))
@@ -210,6 +244,7 @@ class AnalyzeRoutesView(APIView):
                             "weather_available": False,
                             "wind_mph": None,
                             "wind_gust_mph": None,
+                            "wind_dir": None,
                             "temp_f": None,
                             "rain_in_hr": None,
                             "snow_in_hr": None,
@@ -241,6 +276,7 @@ class AnalyzeRoutesView(APIView):
                             "weather_available": True,
                             "wind_mph": wx["wind_mph"],
                             "wind_gust_mph": wx["wind_gust_mph"],
+                            "wind_dir": wx.get("wind_dir"),
                             "temp_f": wx.get("temp_f"),
                             "rain_in_hr": wx["rain_in_hr"],
                             "snow_in_hr": wx["snow_in_hr"],
@@ -268,6 +304,7 @@ class AnalyzeRoutesView(APIView):
                 {
                     "id": rt["id"],
                     "name": rt["name"],
+                    "via": rt.get("via", ""),
                     "provider": rt["provider"],
                     "geometry": {
                         "type": "LineString",
@@ -351,6 +388,7 @@ class AnalyzeRoutesView(APIView):
             step_deg=grid_step,
             forecast_days=forecast_days,
         )
+        heatmap["anchor_timezone"] = origin["timezone"]
 
         # 9. Fetch official active NOAA NWS alerts along sample corridor points (fail-safe)
         alert_pts = [(origin["lat"], origin["lon"]), (dest["lat"], dest["lon"])]

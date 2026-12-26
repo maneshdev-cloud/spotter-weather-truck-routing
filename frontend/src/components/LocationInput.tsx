@@ -7,6 +7,7 @@ interface Props {
   label: string;
   placeholder: string;
   value: string;
+  invalid?: boolean;
   onChangeText: (text: string) => void;
   onSelectPlace: (place: PlaceOption) => void;
 }
@@ -15,10 +16,12 @@ export function LocationInput({
   label,
   placeholder,
   value,
+  invalid,
   onChangeText,
   onSelectPlace,
 }: Props) {
   const [options, setOptions] = useState<PlaceOption[]>([]);
+  const [nonUsMsg, setNonUsMsg] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const timerRef = useRef<number | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -38,6 +41,7 @@ export function LocationInput({
 
   function handleUserInput(nextValue: string) {
     onChangeText(nextValue);
+    setNonUsMsg(null);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
     }
@@ -50,17 +54,19 @@ export function LocationInput({
     timerRef.current = window.setTimeout(async () => {
       try {
         const res = await geocodeSearch(q);
-        setOptions(res);
-        setOpen(res.length > 0);
+        setOptions(res.results);
+        setNonUsMsg(res.non_us_message);
+        setOpen(res.results.length > 0 || Boolean(res.non_us_message));
       } catch {
         setOptions([]);
+        setNonUsMsg(null);
         setOpen(false);
       }
-    }, 300);
+    }, 280);
   }
 
   return (
-    <div className="field" ref={boxRef}>
+    <div className={`field ${invalid ? 'field-invalid' : ''}`} ref={boxRef}>
       <label className="field-label">{label}</label>
       <div className="input-wrap">
         <MapPin size={15} className="input-icon" />
@@ -75,24 +81,29 @@ export function LocationInput({
           autoComplete="off"
         />
       </div>
-      {open && options.length > 0 && (
+      {open && (options.length > 0 || nonUsMsg) && (
         <ul className="autocomplete-list">
-          {options.map((opt, i) => (
-            <li key={`${opt.lat}-${opt.lon}-${i}`}>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectPlace(opt);
-                  setOpen(false);
-                }}
-              >
-                <span className="opt-label">{opt.label}</span>
-                <span className="opt-coords">
-                  {opt.lat.toFixed(2)}, {opt.lon.toFixed(2)}
-                </span>
-              </button>
-            </li>
-          ))}
+          {nonUsMsg && options.length === 0 ? (
+            <li className="autocomplete-notice">{nonUsMsg}</li>
+          ) : (
+            options.map((opt, i) => (
+              <li key={`${opt.lat}-${opt.lon}-${i}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectPlace(opt);
+                    setNonUsMsg(null);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="opt-label">{opt.label}</span>
+                  <span className="opt-coords tabular">
+                    {opt.lat.toFixed(2)}, {opt.lon.toFixed(2)}
+                  </span>
+                </button>
+              </li>
+            ))
+          )}
         </ul>
       )}
     </div>

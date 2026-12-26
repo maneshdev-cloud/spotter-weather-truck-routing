@@ -87,7 +87,7 @@ def _fetch_open_meteo_chunk(
                 params={
                     "latitude": lats,
                     "longitude": lons,
-                    "hourly": "wind_speed_10m,wind_gusts_10m,rain,snowfall,temperature_2m,weather_code",
+                    "hourly": "wind_speed_10m,wind_gusts_10m,wind_direction_10m,rain,snowfall,temperature_2m,weather_code",
                     "wind_speed_unit": "mph",
                     "precipitation_unit": "inch",
                     "temperature_unit": "fahrenheit",
@@ -133,6 +133,10 @@ def _fetch_open_meteo_chunk(
             round(float(v) * wind_factor, 2) if v is not None else None
             for v in hourly.get("wind_gusts_10m", [])
         ]
+        wind_dirs = [
+            round(float(v)) % 360 if v is not None else None
+            for v in hourly.get("wind_direction_10m", [])
+        ]
         rains = [
             round(float(v) * rain_factor, 3) if v is not None else None
             for v in hourly.get("rain", [])
@@ -153,6 +157,7 @@ def _fetch_open_meteo_chunk(
                 "times": times,
                 "wind": winds,
                 "gust": gusts,
+                "wind_dir": wind_dirs,
                 "rain": rains,
                 "snow": snows,
                 "temp_f": temps_f,
@@ -220,7 +225,7 @@ def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
         uom = layer.get("uom")
         conv_factor = (
             1.0
-            if temp_mode
+            if (temp_mode or layer_key == "windDirection")
             else (_nws_length_factor_inches(uom) if is_accum else _nws_wind_factor(uom))
         )
         for item in layer.get("values", []):
@@ -244,6 +249,7 @@ def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
 
     winds = [round(v, 2) if v is not None else None for v in expand_series("windSpeed", False)]
     gusts = [round(v, 2) if v is not None else None for v in expand_series("windGust", False)]
+    wind_dirs = [round(v) % 360 if v is not None else None for v in expand_series("windDirection", False)]
     qpf = expand_series("quantitativePrecipitation", True)
     snow_raw = expand_series("snowfallAmount", True)
     temps = expand_series("temperature", False, temp_mode=True)
@@ -266,7 +272,15 @@ def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
         snows[i] = round(s, 3)
 
     temp_f_arr = [round(t * 9.0 / 5.0 + 32.0, 1) if t is not None else None for t in temps]
-    return {"times": times, "wind": winds, "gust": gusts, "rain": rains, "snow": snows, "temp_f": temp_f_arr}
+    return {
+        "times": times,
+        "wind": winds,
+        "gust": gusts,
+        "wind_dir": wind_dirs,
+        "rain": rains,
+        "snow": snows,
+        "temp_f": temp_f_arr,
+    }
 
 
 def _fetch_single_nws_point(client: httpx.Client, lat: float, lon: float, forecast_days: int) -> dict | None:
@@ -493,6 +507,8 @@ def lookup_eta_weather(
 
     w = forecast["wind"][wind_idx]
     g = forecast["gust"][wind_idx]
+    wd_arr = forecast.get("wind_dir") or []
+    wd = wd_arr[wind_idx] if wind_idx < len(wd_arr) else None
     temp_arr = forecast.get("temp_f") or []
     t_f = temp_arr[wind_idx] if wind_idx < len(temp_arr) else None
     r = forecast["rain"][precip_idx]
@@ -505,6 +521,7 @@ def lookup_eta_weather(
         "precip_hour_utc": times[precip_idx].isoformat().replace("+00:00", "Z"),
         "wind_mph": round(w, 1),
         "wind_gust_mph": round(g, 1) if g is not None else None,
+        "wind_dir": round(wd) % 360 if wd is not None else None,
         "temp_f": round(t_f, 1) if t_f is not None else None,
         "rain_in_hr": round(r, 2),
         "snow_in_hr": round(s, 2),
@@ -586,7 +603,7 @@ def build_corridor_heatmap(
     else:
         departure_utc = departure_utc.astimezone(UTC)
 
-    anchor_hour = departure_utc.replace(minute=0, second=0, microsecond=0)
+    anchor_dt = departure_utc
 
     corridor_pts: list[tuple[float, float]] = []
     seen_grid: set[tuple[float, float]] = set()
@@ -619,7 +636,7 @@ def build_corridor_heatmap(
 
     hours: list[dict] = []
     for h in range(49):
-        target = anchor_hour + timedelta(hours=h)
+        target = anchor_dt + timedelta(hours=h)
         cells: list[list] = []
         for pt in valid_pts:
             wx = lookup_eta_weather(forecast_map[pt], target, is_destination=False)
@@ -640,6 +657,7 @@ def build_corridor_heatmap(
                     wx["wind_mph"],
                     wx["rain_in_hr"],
                     wx["snow_in_hr"],
+                    wx.get("wind_dir"),
                 ]
             )
         hours.append(
@@ -651,7 +669,7 @@ def build_corridor_heatmap(
         )
 
     return {
-        "anchor_utc": anchor_hour.isoformat().replace("+00:00", "Z"),
+        "anchor_utc": anchor_dt.isoformat().replace("+00:00", "Z"),
         "anchor_kind": "departure",
         "point_count": len(valid_pts),
         "hours": hours,

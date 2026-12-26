@@ -5,6 +5,7 @@ export interface PlaceOption {
   lat: number;
   lon: number;
   country?: string;
+  timezone?: string;
   provider?: string;
 }
 
@@ -15,12 +16,14 @@ export interface Checkpoint {
   lat: number;
   lon: number;
   eta_utc: string;
+  timezone?: string;
   hours_from_departure: number;
   is_origin: boolean;
   is_destination: boolean;
   weather_available: boolean;
   wind_mph: number | null;
   wind_gust_mph: number | null;
+  wind_dir?: number | null;
   temp_f?: number | null;
   rain_in_hr: number | null;
   snow_in_hr: number | null;
@@ -67,6 +70,7 @@ export interface RouteSummary {
 export interface RouteOption {
   id: string;
   name: string;
+  via?: string;
   provider: string;
   rank: number;
   recommended: boolean;
@@ -102,8 +106,8 @@ export interface BestDepartureRecommendation {
   windows: DepartureWindowOption[];
 }
 
-// Compact tuple: [lat, lon, weight, risk_level, wind_mph, rain_in_hr, snow_in_hr]
-export type HeatmapCell = [number, number, number, number, number, number, number];
+// Tuple: [lat, lon, weight, risk_level, wind_mph, rain_in_hr, snow_in_hr, wind_dir?]
+export type HeatmapCell = [number, number, number, number, number, number, number, (number | null)?];
 
 export interface HeatmapHourFrame {
   hour_offset: number;
@@ -113,6 +117,7 @@ export interface HeatmapHourFrame {
 
 export interface HeatmapPayload {
   anchor_utc: string;
+  anchor_timezone?: string;
   point_count: number;
   hours: HeatmapHourFrame[];
 }
@@ -151,7 +156,8 @@ export interface AnalyzeRequest {
   origin_lon?: number;
   dest_lat?: number;
   dest_lon?: number;
-  departure_time: string;
+  departure_time?: string;
+  departure_local?: string;
   load_weight_lb: number;
   spacing_miles: 10 | 25 | 50;
 }

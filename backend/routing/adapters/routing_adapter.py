@@ -21,6 +21,7 @@ import hashlib
 import itertools
 import math
 import os
+import re
 import time
 
 import httpx
@@ -146,6 +147,32 @@ def _valhalla_post(client: httpx.Client, payload: dict) -> dict | None:
     return None
 
 
+_SHIELD_RE = re.compile(
+    r"\b(I|US|SR|CR|NY|PA|OH|CA|NV|TX|IL|MO|CO|WA|OR|IN|MI|WI|MN|IA|KS|NE|OK|AR|LA|TN|KY|GA|FL|NC|SC|VA|WV|MD|NJ|MA|CT|NH|VT|ME|AZ|NM|UT|ID|MT|WY|ND|SD)\s*[-]?\s*(\d{1,4})\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_shield(name: str) -> str:
+    m = _SHIELD_RE.search(name)
+    if m:
+        return f"{m.group(1).upper()}-{m.group(2)}"
+    return name.strip()
+
+
+def _extract_highway_miles(legs: list[dict]) -> dict[str, float]:
+    miles_by_hw: dict[str, float] = {}
+    for leg in legs:
+        for man in leg.get("maneuvers") or []:
+            dist = float(man.get("length") or 0.0)
+            names = man.get("street_names") or []
+            if not names or dist <= 0.05:
+                continue
+            hw = _normalize_shield(str(names[0]))
+            miles_by_hw[hw] = miles_by_hw.get(hw, 0.0) + dist
+    return miles_by_hw
+
+
 def _extract_valhalla_trip(trip: dict, label: str) -> dict | None:
     legs = trip.get("legs") or []
     summary = trip.get("summary") or {}
@@ -167,6 +194,7 @@ def _extract_valhalla_trip(trip: dict, label: str) -> dict | None:
         "distance_miles": float(summary.get("length", 0.0)),
         "duration_seconds": float(summary.get("time", 0.0)),
         "provider": "valhalla_truck",
+        "highway_miles": _extract_highway_miles(legs),
     }
 
 
@@ -202,6 +230,7 @@ def _route_valhalla_hops(
     all_coords: list[tuple[float, float]] = []
     total_mi = 0.0
     total_sec = 0.0
+    agg_hw: dict[str, float] = {}
 
     for a, b in itertools.pairwise(waypoints):
         payload: dict = {
@@ -230,6 +259,8 @@ def _route_valhalla_hops(
             all_coords.extend(leg["coords"])
         total_mi += leg["distance_miles"]
         total_sec += leg["duration_seconds"]
+        for k, v in leg.get("highway_miles", {}).items():
+            agg_hw[k] = agg_hw.get(k, 0.0) + v
         time.sleep(0.05)  # Respect FOSSGIS fair-use pacing
 
     if len(all_coords) < 2:
@@ -241,6 +272,7 @@ def _route_valhalla_hops(
         "distance_miles": total_mi,
         "duration_seconds": total_sec,
         "provider": "valhalla_truck_multihop",
+        "highway_miles": agg_hw,
     }
 
 
@@ -501,9 +533,22 @@ def fetch_three_truck_routes(
             f"Only {len(routes)} distinct truck corridor(s) could be generated for this origin/destination pair."
         )
 
+    seen_names: set[str] = set()
     for idx, rt in enumerate(routes, start=1):
         rt["id"] = f"route_{idx}"
-        rt["name"] = f"Route {idx}"
+        hw_miles = rt.get("highway_miles") or {}
+        ranked_hws = [
+            k for k, _ in sorted(hw_miles.items(), key=lambda item: item[1], reverse=True)
+        ]
+        via_txt = ""
+        if ranked_hws:
+            primary = ranked_hws[0]
+            via_txt = f"via {primary}"
+            if via_txt in seen_names and len(ranked_hws) > 1:
+                via_txt = f"via {primary} / {ranked_hws[1]}"
+            seen_names.add(via_txt)
+        rt["via"] = via_txt
+        rt["name"] = f"Route {idx} · {via_txt}" if via_txt else f"Route {idx}"
 
     result = (routes, warnings)
     cache.set(key, result, timeout=600)
