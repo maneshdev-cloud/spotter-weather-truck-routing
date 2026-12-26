@@ -1,10 +1,7 @@
 import { memo, useState } from 'react';
 import {
   AlertTriangle,
-  Calculator,
-  CheckCircle2,
   Clock,
-  ShieldAlert,
 } from 'lucide-react';
 import type { AnalyzeResponse, Checkpoint, RouteOption } from '../types';
 import {
@@ -30,7 +27,6 @@ export const RouteComparison = memo(function RouteComparison({
   onFocusCheckpoint,
   onApplyDeparture,
 }: Props) {
-  const [showAllMath, setShowAllMath] = useState(false);
   const [openMathIds, setOpenMathIds] = useState<Record<number, boolean>>({});
 
   const activeRoute: RouteOption =
@@ -44,39 +40,12 @@ export const RouteComparison = memo(function RouteComparison({
 
   return (
     <div className="results-stack">
-      {/* Why this route won banner */}
-      <div
-        className={`verdict-card ${
-          analysis.all_routes_no_travel
-            ? 'verdict-danger'
-            : analysis.recommended_has_unknown
-            ? 'verdict-warn'
-            : 'verdict-safe'
-        }`}
-      >
-        <div className="verdict-head">
-          {analysis.all_routes_no_travel ? (
-            <ShieldAlert size={18} />
-          ) : analysis.recommended_has_unknown ? (
-            <AlertTriangle size={18} />
-          ) : (
-            <CheckCircle2 size={18} />
-          )}
-          <span>
-            {analysis.all_routes_no_travel
-              ? `Do not depart — Least Bad: ${analysis.routes[0]?.name}`
-              : analysis.recommended_has_unknown
-              ? `Incomplete Forecast (Unknown Data): ${analysis.routes[0]?.name}`
-              : `Recommended: ${analysis.routes[0]?.name}`}
-          </span>
-        </div>
-        <p className="verdict-text">{analysis.explanation}</p>
-        <div className="verdict-rule">Deciding factor: {analysis.deciding_rule}</div>
-      </div>
+      <p className="deciding-line">Deciding factor: {analysis.deciding_rule}</p>
 
       {/* 1. Best Time to Leave Optimizer */}
       {bestDep && bestDep.windows.length > 0 && (
-        <div className={`panel-card best-time-card ${bestDep.improves_safety ? 'best-time-highlight' : ''}`}>
+        <details className={`panel-card best-time-card ${bestDep.improves_safety ? 'best-time-highlight' : ''}`} open={bestDep.improves_safety}>
+          <summary className="details-summary">Best time to leave</summary>
           <div className="best-time-head">
             <div className="panel-title-inline">
               <Clock size={14} />
@@ -137,7 +106,7 @@ export const RouteComparison = memo(function RouteComparison({
               );
             })}
           </div>
-        </div>
+        </details>
       )}
 
       {/* Warnings */}
@@ -149,7 +118,8 @@ export const RouteComparison = memo(function RouteComparison({
       ))}
 
       {/* 3-route preference audit matrix */}
-      <div className="panel-card">
+      <details className="panel-card">
+        <summary className="details-summary">Why this ranking</summary>
         <div className="panel-title">Preference Order Audit (1 → 5)</div>
         <div className="table-scroll">
           <table className="audit-table">
@@ -187,7 +157,7 @@ export const RouteComparison = memo(function RouteComparison({
             </tbody>
           </table>
         </div>
-      </div>
+      </details>
 
       {/* 2. Route Cards with Clickable Positional Risk Timeline */}
       <div className="route-cards">
@@ -269,20 +239,11 @@ export const RouteComparison = memo(function RouteComparison({
           <div className="panel-title" style={{ marginBottom: 0 }}>
             {activeRoute.name} Checkpoints ({activeRoute.checkpoints.length})
           </div>
-          <button
-            type="button"
-            className="math-all-btn"
-            onClick={() => setShowAllMath((v) => !v)}
-          >
-            <Calculator size={12} />
-            {showAllMath ? 'Hide All Math' : 'Show All Math'}
-          </button>
         </div>
 
         <div className="cp-list">
           {activeRoute.checkpoints.map((cp) => {
-            const isHazard = (cp.risk_level ?? 0) >= 2;
-            const mathOpen = showAllMath || openMathIds[cp.index] || isHazard;
+            const mathOpen = Boolean(openMathIds[cp.index]);
             return (
               <div key={cp.index} className="cp-card">
                 <div className="cp-row-main">

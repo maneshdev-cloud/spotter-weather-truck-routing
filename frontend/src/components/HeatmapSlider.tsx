@@ -1,6 +1,7 @@
-import { Pause, Play } from 'lucide-react';
+import { useState } from 'react';
+import { MoreHorizontal, Pause, Play } from 'lucide-react';
 import type { AnalyzeResponse } from '../types';
-import { formatLocalTime, formatUtcTime } from '../utils';
+import { formatLocalTime } from '../utils';
 
 interface Props {
   analysis: AnalyzeResponse | null;
@@ -16,85 +17,67 @@ interface Props {
   onToggleCheckpoints: () => void;
 }
 
-export function HeatmapSlider({
-  analysis,
-  sliderHour,
-  onChangeHour,
-  playing,
-  onTogglePlay,
-  showHeatmap,
-  onToggleHeatmap,
-  showRoutes,
-  onToggleRoutes,
-  showCheckpoints,
-  onToggleCheckpoints,
-}: Props) {
+const LEGEND = [
+  ['#16a34a', 'Low'],
+  ['#eab308', 'Moderate'],
+  ['#f97316', 'High'],
+  ['#dc2626', 'Severe'],
+  ['#7f1d1d', 'No Travel'],
+  ['#94a3b8', 'Unknown'],
+] as const;
+
+export function HeatmapSlider(props: Props) {
+  const { analysis, sliderHour, onChangeHour, playing, onTogglePlay } = props;
+  const [menuOpen, setMenuOpen] = useState(false);
   const frame = analysis?.heatmap.hours.find((h) => h.hour_offset === sliderHour);
   let maxWind = 0;
-  let maxRain = 0;
-  let maxSnow = 0;
-  if (frame) {
-    for (const c of frame.cells) {
-      if (c[4] > maxWind) maxWind = c[4];
-      if (c[5] > maxRain) maxRain = c[5];
-      if (c[6] > maxSnow) maxSnow = c[6];
-    }
-  }
+  if (frame) for (const c of frame.cells) if (c[4] > maxWind) maxWind = c[4];
 
   return (
-    <div className="floating-dock">
-      <div className="dock-top">
-        <div className="legend-row" aria-label="Risk legend with colors and text markers">
-          <span className="legend-item"><i style={{ background: '#16a34a' }} /> Low</span>
-          <span className="legend-item"><i style={{ background: '#eab308' }}>M</i> Moderate</span>
-          <span className="legend-item"><i style={{ background: '#f97316' }}>H</i> High</span>
-          <span className="legend-item"><i style={{ background: '#dc2626' }}>S</i> Severe</span>
-          <span className="legend-item"><i style={{ background: '#7f1d1d', border: '1px dashed #fecaca' }}>!</i> No Travel</span>
-          <span className="legend-item"><i style={{ background: '#94a3b8' }}>?</i> Unknown</span>
-        </div>
-        <div className="layer-toggles">
-          <label><input type="checkbox" checked={showHeatmap} onChange={onToggleHeatmap} /> Heatmap</label>
-          <label><input type="checkbox" checked={showRoutes} onChange={onToggleRoutes} /> Routes</label>
-          <label><input type="checkbox" checked={showCheckpoints} onChange={onToggleCheckpoints} /> Checkpoints</label>
-        </div>
+    <div className="forecast-dock">
+      <button type="button" className="dock-play" onClick={onTogglePlay}
+        aria-label={playing ? 'Pause forecast' : 'Play forecast'}>
+        {playing ? <Pause size={15} /> : <Play size={15} />}
+      </button>
+      <div className="dock-time">
+        <strong>+{sliderHour}h</strong>
+        {frame && <span>{formatLocalTime(frame.timestamp_utc)}</span>}
       </div>
-
-      {analysis && (
-        <div className="slider-row">
-          <button type="button" className="play-btn" onClick={onTogglePlay} title={playing ? 'Pause 48h forecast' : 'Play 48h forecast'}>
-            {playing ? <Pause size={15} /> : <Play size={15} />}
-          </button>
-          <div className="slider-meta">
-            <strong>+{sliderHour}h from departure</strong>
-            {frame && (
-              <span>
-                {formatLocalTime(frame.timestamp_utc)} ({formatUtcTime(frame.timestamp_utc)})
-              </span>
-            )}
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={48}
-            step={1}
-            value={sliderHour}
-            onChange={(e) => onChangeHour(Number(e.target.value))}
-            aria-label="0 to 48 hour forecast slider"
-          />
-          <div className="corridor-peak">
-            Corridor peak: <b>{maxWind.toFixed(0)} mph</b> · <b>{maxRain.toFixed(2)} in/h</b> rain · <b>{maxSnow.toFixed(2)} in/h</b> snow
-          </div>
+      <input type="range" min={0} max={48} step={1} value={sliderHour}
+        onChange={(e) => onChangeHour(Number(e.target.value))}
+        aria-label="0 to 48 hour forecast slider" />
+      {analysis && <div className="dock-peak">Peak wind <b>{maxWind.toFixed(0)} mph</b></div>}
+      <div className="dock-dots" aria-hidden="true">
+        {LEGEND.map(([color, label]) => (
+          <i key={label} title={label} style={{ background: color }} />
+        ))}
+      </div>
+      <button type="button" className="dock-more" aria-label="Map options"
+        aria-expanded={menuOpen} onClick={() => setMenuOpen((v) => !v)}>
+        <MoreHorizontal size={18} />
+      </button>
+      {menuOpen && (
+        <div className="dock-menu">
+          <p className="dock-menu-title">Layers</p>
+          <label><input type="checkbox" checked={props.showHeatmap} onChange={props.onToggleHeatmap} /> Heatmap</label>
+          <label><input type="checkbox" checked={props.showRoutes} onChange={props.onToggleRoutes} /> Routes</label>
+          <label><input type="checkbox" checked={props.showCheckpoints} onChange={props.onToggleCheckpoints} /> Checkpoints</label>
+          <p className="dock-menu-title">Risk legend</p>
+          {LEGEND.map(([color, label]) => (
+            <span key={label} className="dock-legend-row">
+              <i style={{ background: color }} /> {label}
+            </span>
+          ))}
+          <p className="dock-attribution">
+            <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> and{' '}
+            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>.
+            Truck routes by Valhalla. Weather by{' '}
+            <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> and{' '}
+            <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a>. Geocoding by{' '}
+            <a href="https://photon.komoot.io" target="_blank" rel="noreferrer">Photon</a>.
+          </p>
         </div>
       )}
-
-      <div className="dock-attribution">
-        Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> &amp;{' '}
-        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> ·
-        Truck routes: Valhalla (FOSSGIS) ·
-        Weather: <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> &amp;{' '}
-        <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> ·
-        Geocode: <a href="https://photon.komoot.io" target="_blank" rel="noreferrer">Photon</a>
-      </div>
     </div>
   );
 }
