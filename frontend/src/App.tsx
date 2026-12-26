@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftRight,
+  ArrowUpDown,
   BookOpen,
   Check,
   ChevronDown,
@@ -8,10 +8,9 @@ import {
   ListChecks,
   Loader2,
   Map as MapIcon,
-  MoreHorizontal,
-  Navigation,
   Share2,
   Truck,
+  X,
 } from 'lucide-react';
 import { analyzeRoutes, waitForBackendWakeup } from './api';
 import { HeatmapSlider } from './components/HeatmapSlider';
@@ -23,7 +22,7 @@ import { toLocalDateTimeInputValue } from './utils';
 
 const PRESETS = [
   {
-    label: 'Cleveland → Buffalo (Lake Erie Wind)',
+    short: 'Cleveland–Buffalo',
     origin: 'Cleveland, OH',
     originLat: 41.4993,
     originLon: -81.6944,
@@ -33,7 +32,7 @@ const PRESETS = [
     load: 42000,
   },
   {
-    label: 'Sacramento → Reno (Mountain Snow)',
+    short: 'Sac–Reno',
     origin: 'Sacramento, CA',
     originLat: 38.5816,
     originLon: -121.4944,
@@ -43,7 +42,7 @@ const PRESETS = [
     load: 36000,
   },
   {
-    label: 'Chicago → Dallas (Long Freight)',
+    short: 'Chicago–Dallas',
     origin: 'Chicago, IL',
     originLat: 41.8781,
     originLon: -87.6298,
@@ -51,16 +50,6 @@ const PRESETS = [
     destLat: 32.7767,
     destLon: -96.797,
     load: 42000,
-  },
-  {
-    label: 'Denver → Kansas City (Plains)',
-    origin: 'Denver, CO',
-    originLat: 39.7392,
-    originLon: -104.9903,
-    destination: 'Kansas City, MO',
-    destLat: 39.0997,
-    destLon: -94.5786,
-    load: 35000,
   },
 ];
 
@@ -112,13 +101,11 @@ export function App() {
   const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
   const [focusedCheckpoint, setFocusedCheckpoint] = useState<Checkpoint | null>(null);
-  const [showRulesModal, setShowRulesModal] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [mobileTab, setMobileTab] = useState<'routes' | 'map'>('routes');
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [verdictOpen, setVerdictOpen] = useState(false);
+  const [verdictCollapsed, setVerdictCollapsed] = useState(false);
 
-  // Map & 0-48h forecast slider controls
   const [sliderHour, setSliderHour] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [showHeatmap, setShowHeatmap] = useState(true);
@@ -137,7 +124,6 @@ export function App() {
   }) => Promise<void>>(async () => {});
   runAnalysisRef.current = runAnalysis;
 
-  // Silent wakeup + instant initial live demo load once backend is awake
   useEffect(() => {
     let active = true;
     (async () => {
@@ -146,7 +132,7 @@ export function App() {
       });
       if (!active) return;
       if (!awake) {
-        setError('Backend server took too long to wake up. Click "Analyze Safest Route" to retry.');
+        setError('Backend server took too long to wake up. Click "Analyze Routes" to retry.');
         return;
       }
       if (requestIdRef.current === 0) {
@@ -159,14 +145,22 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Playback timer for 0-48h slider
   useEffect(() => {
     if (!playing || !analysis) return;
     const id = window.setInterval(() => {
       setSliderHour((prev) => (prev >= 48 ? 0 : prev + 1));
-    }, 350);
+    }, 320);
     return () => window.clearInterval(id);
   }, [playing, analysis]);
+
+  useEffect(() => {
+    if (!rulesOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRulesOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [rulesOpen]);
 
   async function runAnalysis(overrides?: {
     origin?: string;
@@ -224,11 +218,6 @@ export function App() {
     }
   }
 
-  function applyQuickOffset(hoursAhead: number) {
-    const target = new Date(Date.now() + hoursAhead * 3600 * 1000);
-    setDepartureLocal(toLocalDateTimeInputValue(target));
-  }
-
   const handleApplySuggestedDeparture = useCallback((isoUtc: string) => {
     const dt = new Date(isoUtc);
     if (Number.isNaN(dt.getTime())) return;
@@ -277,120 +266,70 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* Mobile sticky switcher */}
+      {loading && <div className="top-progress" aria-hidden="true" />}
+
       <div className="mobile-tabs">
         <button
           type="button"
           className={mobileTab === 'routes' ? 'active' : ''}
           onClick={() => setMobileTab('routes')}
         >
-          <ListChecks size={15} /> Plan &amp; Math
+          <ListChecks size={15} /> Plan &amp; Routes
         </button>
         <button
           type="button"
           className={mobileTab === 'map' ? 'active' : ''}
           onClick={() => setMobileTab('map')}
         >
-          <MapIcon size={15} /> Map &amp; 48h Heatmap
+          <MapIcon size={15} /> Map &amp; Forecast
         </button>
       </div>
 
-      <aside className={`sidebar ${advancedOpen ? 'advanced-open' : ''} ${mobileTab === 'map' ? 'mobile-hidden' : ''}`}>
+      <aside className={`sidebar ${mobileTab === 'map' ? 'mobile-hidden' : ''}`}>
         <header className="brand-header">
           <div className="brand-title">
-            <Truck size={20} />
+            <div className="brand-mark">
+              <Truck size={16} />
+            </div>
             <div>
-              <h1>Spotter Weather Router</h1>
-              <p>US truck safety &amp; ETA forecast engine</p>
+              <h1>Spotter Route Weather</h1>
+              <p>US commercial truck dispatch planner</p>
             </div>
           </div>
           <div className="header-actions">
-            {backendWaking && (
-              <div className="waking-pill">Waking backend…</div>
-            )}
+            {backendWaking && <span className="waking-dot" title="Waking backend server" />}
             <button
               type="button"
-              className="advanced-toggle"
+              className="icon-ghost-btn"
               onClick={handleShareTrip}
               aria-label="Copy shareable route link"
-              title="Copy shareable route URL"
+              title="Copy shareable link"
             >
               {copiedLink ? <Check size={16} /> : <Share2 size={16} />}
             </button>
             <button
               type="button"
-              className="advanced-toggle"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              aria-label="More options"
-              aria-expanded={advancedOpen}
-              title="More options"
+              className="icon-ghost-btn"
+              onClick={() => setRulesOpen(true)}
+              aria-label="Risk and ranking rules"
+              title="View exact risk & ranking thresholds"
             >
-              <MoreHorizontal size={18} />
+              <BookOpen size={16} />
             </button>
           </div>
         </header>
 
-        {advancedOpen && (
-          <button type="button" className="rules-pill-btn" onClick={() => setShowRulesModal((v) => !v)}>
-            <BookOpen size={13} /> Risk &amp; ranking rules
-          </button>
-        )}
-        {advancedOpen && showRulesModal && (
-          <div className="rules-drawer">
-            <strong>Exact Risk &amp; Ranking Rules</strong>
-            <ul>
-              <li><b>Wind (mph):</b> &lt;25 Low · 25–&lt;35 Mod · 35–&lt;45 High · 45–&lt;55 Severe · &ge;55 No Travel</li>
-              <li><b>Rain (in/hr):</b> &lt;0.10 Low · 0.10–&lt;0.25 Mod · 0.25–&lt;0.50 High · 0.50–1.00 Severe · &gt;1.00 No Travel</li>
-              <li><b>Snow (in/hr):</b> &lt;0.5 Low · 0.5–&lt;1.0 Mod · 1.0–&lt;2.0 High · 2.0–3.0 Severe · &gt;3.0 No Travel</li>
-              <li><b>Load:</b> 35–&lt;45 mph + &gt;40,000 lb → Severe · 45–&lt;55 mph + &gt;30,000 lb → No Travel</li>
-              <li><b>Missing data:</b> Marked <i>Unknown</i> (never assumed Low/Safe)</li>
-              <li><b>Rank order:</b> No Travel mi → Severe mi → High mi → Avg risk → Travel time</li>
-            </ul>
-          </div>
-        )}
-
-        {/* Quick demo corridors */}
-        <div className="preset-bar">
-          <span className="preset-label">One-Click Live US Corridors:</span>
-          <div className="preset-chips">
-            {PRESETS.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                className="preset-chip"
-                onClick={() => {
-                  setOriginText(p.origin);
-                  setOriginCoords({ lat: p.originLat, lon: p.originLon });
-                  setDestText(p.destination);
-                  setDestCoords({ lat: p.destLat, lon: p.destLon });
-                  setLoadWeight(String(p.load));
-                  runAnalysis({
-                    origin: p.origin,
-                    originCoords: { lat: p.originLat, lon: p.originLon },
-                    destination: p.destination,
-                    destCoords: { lat: p.destLat, lon: p.destLon },
-                    load: p.load,
-                  });
-                }}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Route form */}
         <form
-          className="route-form"
+          className="composer"
           onSubmit={(e) => {
             e.preventDefault();
             runAnalysis();
           }}
         >
-          <div className="locations-block">
+          <div className="route-inputs-card">
             <LocationInput
-              label="Origin (US)"
-              placeholder="e.g. Sacramento, CA"
+              label="Origin"
+              placeholder="Origin city, state"
               value={originText}
               onChangeText={(txt) => {
                 setOriginText(txt);
@@ -401,17 +340,20 @@ export function App() {
                 setOriginCoords({ lat: pl.lat, lon: pl.lon });
               }}
             />
-            <button
-              type="button"
-              className="swap-btn"
-              onClick={handleSwap}
-              title="Swap origin and destination"
-            >
-              <ArrowLeftRight size={14} />
-            </button>
+            <div className="route-inputs-divider">
+              <button
+                type="button"
+                className="swap-inline-btn"
+                onClick={handleSwap}
+                aria-label="Swap origin and destination"
+                title="Swap origin and destination"
+              >
+                <ArrowUpDown size={13} />
+              </button>
+            </div>
             <LocationInput
-              label="Destination (US)"
-              placeholder="e.g. Reno, NV"
+              label="Destination"
+              placeholder="Destination city, state"
               value={destText}
               onChangeText={(txt) => {
                 setDestText(txt);
@@ -424,28 +366,17 @@ export function App() {
             />
           </div>
 
-          <div className="field">
-            <label className="field-label">Departure Date &amp; Time (Local)</label>
-            <input
-              type="datetime-local"
-              value={departureLocal}
-              onChange={(e) => setDepartureLocal(e.target.value)}
-            />
-            <div className="quick-row">
-              {[0, 6, 12, 18, 24].map((h) => (
-                <button key={h} type="button" onClick={() => applyQuickOffset(h)}>
-                  {h === 0 ? 'Now' : `+${h}h`}
-                </button>
-              ))}
-            </div>
-            <div className="assumption-note">
-              ETAs assume nonstop driving at truck route speed (no HOS rest breaks modeled).
-            </div>
-          </div>
-
-          <div className="two-col">
-            <div className="field">
-              <label className="field-label">Load Weight (lb)</label>
+          <div className="composer-params">
+            <label className="param-field">
+              <span>Depart (Local)</span>
+              <input
+                type="datetime-local"
+                value={departureLocal}
+                onChange={(e) => setDepartureLocal(e.target.value)}
+              />
+            </label>
+            <label className="param-field">
+              <span>Load (lb)</span>
               <input
                 type="number"
                 min={0}
@@ -454,51 +385,66 @@ export function App() {
                 value={loadWeight}
                 onChange={(e) => setLoadWeight(e.target.value)}
               />
-              <div className="quick-row">
-                {[18000, 35000, 45000].map((w) => (
-                  <button key={w} type="button" onClick={() => setLoadWeight(String(w))}>
-                    {(w / 1000).toFixed(0)}k lb
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="field spacing-field">
-              <label className="field-label">Checkpoint Spacing</label>
-              <div className="spacing-group">
-                {([10, 25, 50] as const).map((sp) => (
-                  <button
-                    key={sp}
-                    type="button"
-                    className={spacing === sp ? 'active' : ''}
-                    onClick={() => setSpacing(sp)}
-                  >
-                    {sp} mi
-                  </button>
-                ))}
-              </div>
-            </div>
+            </label>
+            <label className="param-field">
+              <span>Interval</span>
+              <select
+                value={spacing}
+                onChange={(e) => setSpacing(Number(e.target.value) as 10 | 25 | 50)}
+              >
+                <option value={10}>10 mi</option>
+                <option value={25}>25 mi</option>
+                <option value={50}>50 mi</option>
+              </select>
+            </label>
           </div>
 
           <button type="submit" className="submit-btn" disabled={loading}>
             {loading ? (
               <>
-                <Loader2 size={16} className="spin" /> Analyzing 3 Routes &amp; Weather…
+                <Loader2 size={15} className="spin" /> Analyzing Corridor…
               </>
             ) : (
-              <>
-                <Navigation size={16} /> Analyze Safest Route
-              </>
+              'Analyze Routes'
             )}
           </button>
+
+          <div className="examples-strip">
+            <span className="muted">Examples:</span>
+            {PRESETS.map((p, idx) => (
+              <span key={p.short} className="example-entry">
+                {idx > 0 && <span className="sep">·</span>}
+                <button
+                  type="button"
+                  className="example-link"
+                  onClick={() => {
+                    setOriginText(p.origin);
+                    setOriginCoords({ lat: p.originLat, lon: p.originLon });
+                    setDestText(p.destination);
+                    setDestCoords({ lat: p.destLat, lon: p.destLon });
+                    setLoadWeight(String(p.load));
+                    runAnalysis({
+                      origin: p.origin,
+                      originCoords: { lat: p.originLat, lon: p.originLon },
+                      destination: p.destination,
+                      destCoords: { lat: p.destLat, lon: p.destLon },
+                      load: p.load,
+                    });
+                  }}
+                >
+                  {p.short}
+                </button>
+              </span>
+            ))}
+          </div>
+
+          <p className="hos-note">ETAs assume nonstop truck driving; HOS breaks are not modeled.</p>
         </form>
 
         {backendWaking && (
           <div className="waking-banner">
-            <Loader2 size={15} className="spin" />
-            <span>
-              Waking up free Render backend server (usually 20–45s after sleep). Routes will load automatically…
-            </span>
+            <Loader2 size={14} className="spin" />
+            <span>Waking free Render backend (20–45s on cold start)…</span>
           </div>
         )}
 
@@ -515,40 +461,55 @@ export function App() {
         )}
 
         <footer className="sidebar-footer-attr">
-          Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> &amp;{' '}
-          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> ·
-          Routes: Valhalla · Weather:{' '}
-          <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a>,{' '}
-          <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> &amp;{' '}
-          <a href="https://mesonet.agron.iastate.edu/ogc/" target="_blank" rel="noreferrer">IEM</a> ·
-          Geocode: <a href="https://photon.komoot.io" target="_blank" rel="noreferrer">Photon</a>
+          <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> ·{' '}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> ·{' '}
+          Valhalla · <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> ·{' '}
+          <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> ·{' '}
+          <a href="https://mesonet.agron.iastate.edu/ogc/" target="_blank" rel="noreferrer">IEM NEXRAD</a> ·{' '}
+          <a href="https://photon.komoot.io" target="_blank" rel="noreferrer">Photon</a>
         </footer>
       </aside>
 
       <main className={`map-pane ${mobileTab === 'routes' ? 'mobile-hidden' : ''}`}>
         {analysis && analysis.routes.length > 0 && (
-          <div className="verdict-pill">
+          <div className={`verdict-pill ${analysis.all_routes_no_travel ? 'verdict-danger' : ''}`}>
             <div className="verdict-pill-head">
-              <span className="verdict-dot" style={{ background: analysis.all_routes_no_travel ? '#dc2626' : analysis.recommended_has_unknown ? '#f59e0b' : '#16a34a' }} />
-              <span>
+              <span
+                className="verdict-dot"
+                style={{
+                  background: analysis.all_routes_no_travel
+                    ? '#dc2626'
+                    : analysis.recommended_has_unknown
+                    ? '#f59e0b'
+                    : '#16a34a',
+                }}
+              />
+              <strong>
                 {analysis.all_routes_no_travel
-                  ? `Do not depart — Least Bad: ${analysis.routes[0]?.name}`
+                  ? `Do Not Depart — Least Bad: ${analysis.routes[0]?.name}`
                   : analysis.recommended_has_unknown
-                  ? `Incomplete forecast: ${analysis.routes[0]?.name}`
+                  ? `Incomplete Forecast: ${analysis.routes[0]?.name}`
                   : `Recommended: ${analysis.routes[0]?.name}`}
-              </span>
-              <button type="button" aria-label="Why this route" aria-expanded={verdictOpen || analysis.all_routes_no_travel} onClick={() => setVerdictOpen((v) => !v)}>
-                {verdictOpen || analysis.all_routes_no_travel ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
+              </strong>
+              {!analysis.all_routes_no_travel && (
+                <button
+                  type="button"
+                  aria-label={verdictCollapsed ? 'Show winning rationale' : 'Hide winning rationale'}
+                  onClick={() => setVerdictCollapsed((v) => !v)}
+                >
+                  {verdictCollapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+                </button>
+              )}
             </div>
-            {(verdictOpen || analysis.all_routes_no_travel) && (
-              <>
+            {(!verdictCollapsed || analysis.all_routes_no_travel) && (
+              <div className="verdict-body">
                 <p>{analysis.explanation}</p>
-                <p className="verdict-decider">{analysis.deciding_rule}</p>
-              </>
+                <span className="verdict-rule">{analysis.deciding_rule}</span>
+              </div>
             )}
           </div>
         )}
+
         <MapView
           analysis={analysis}
           selectedRouteId={selectedRouteId}
@@ -560,6 +521,7 @@ export function App() {
           showRadar={showRadar}
           focusedCheckpoint={focusedCheckpoint}
         />
+
         <HeatmapSlider
           analysis={analysis}
           sliderHour={sliderHour}
@@ -576,6 +538,41 @@ export function App() {
           onToggleRadar={handleToggleRadar}
         />
       </main>
+
+      {rulesOpen && (
+        <div className="modal-backdrop" onClick={() => setRulesOpen(false)} role="dialog" aria-modal="true" aria-label="Risk and ranking rules">
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <strong>Truck Weather Risk &amp; Ranking Rules</strong>
+              <button type="button" className="icon-ghost-btn" onClick={() => setRulesOpen(false)} aria-label="Close rules">
+                <X size={16} />
+              </button>
+            </div>
+            <table className="rules-table">
+              <thead>
+                <tr>
+                  <th>Level</th>
+                  <th>Wind (mph)</th>
+                  <th>Rain (in/hr)</th>
+                  <th>Snow (in/hr)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td>Low</td><td>&lt; 25</td><td>&lt; 0.10</td><td>&lt; 0.5</td></tr>
+                <tr><td>Moderate</td><td>25 – &lt;35</td><td>0.10 – &lt;0.25</td><td>0.5 – &lt;1.0</td></tr>
+                <tr><td>High</td><td>35 – &lt;45</td><td>0.25 – &lt;0.50</td><td>1.0 – &lt;2.0</td></tr>
+                <tr><td>Severe</td><td>45 – &lt;55</td><td>0.50 – 1.00</td><td>2.0 – 3.0</td></tr>
+                <tr><td>No Travel</td><td>&ge; 55</td><td>&gt; 1.00</td><td>&gt; 3.0</td></tr>
+              </tbody>
+            </table>
+            <ul className="rules-notes">
+              <li><b>Load escalation:</b> Wind 35–&lt;45 mph with load &gt;40,000 lb → <b>Severe</b>. Wind 45–&lt;55 mph with load &gt;30,000 lb → <b>No Travel</b>.</li>
+              <li><b>Missing forecasts:</b> Reported strictly as <b>Unknown</b>, never assumed safe.</li>
+              <li><b>Ranking order:</b> Fewest No Travel mi → Severe mi → High mi → Lowest distance-weighted avg risk → Shortest drive time.</li>
+            </ul>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
