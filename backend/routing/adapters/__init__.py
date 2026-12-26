@@ -3,6 +3,7 @@ from routing.adapters.routing_adapter import RoutingError, fetch_three_truck_rou
 from routing.adapters.weather_adapter import (
     WeatherError,
     build_corridor_heatmap,
+    fetch_corridor_nws_alerts,
     fetch_forecasts_for_points,
     lookup_eta_weather,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "RoutingError",
     "WeatherError",
     "build_corridor_heatmap",
+    "fetch_corridor_nws_alerts",
     "fetch_forecasts_for_points",
     "fetch_three_truck_routes",
     "lookup_eta_weather",

@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ListChecks,
   Loader2,
   Map as MapIcon,
   Navigation,
+  Share2,
   ShieldAlert,
   Truck,
 } from 'lucide-react';
@@ -62,23 +64,47 @@ const PRESETS = [
   },
 ];
 
+function readInitialUrlParams() {
+  if (typeof window === 'undefined') return null;
+  const sp = new URLSearchParams(window.location.search);
+  const o = sp.get('origin')?.trim();
+  const d = sp.get('dest')?.trim();
+  if (!o || !d) return null;
+  const load = Number(sp.get('load'));
+  const rawSp = Number(sp.get('spacing'));
+  const validSp: 10 | 25 | 50 = rawSp === 10 || rawSp === 50 ? rawSp : 25;
+  return {
+    origin: o,
+    dest: d,
+    load: Number.isFinite(load) && load >= 0 && load <= 120000 ? String(load) : '42000',
+    spacing: validSp,
+  };
+}
+
 export function App() {
-  const [originText, setOriginText] = useState('Cleveland, OH');
-  const [originCoords, setOriginCoords] = useState<{ lat: number; lon: number } | null>({
-    lat: 41.4993,
-    lon: -81.6944,
-  });
-  const [destText, setDestText] = useState('Buffalo, NY');
-  const [destCoords, setDestCoords] = useState<{ lat: number; lon: number } | null>({
-    lat: 42.8864,
-    lon: -78.8784,
-  });
+  const urlInit = useRef(readInitialUrlParams());
+  const [originText, setOriginText] = useState(
+    () => urlInit.current?.origin || 'Cleveland, OH'
+  );
+  const [originCoords, setOriginCoords] = useState<{ lat: number; lon: number } | null>(() =>
+    urlInit.current ? null : { lat: 41.4993, lon: -81.6944 }
+  );
+  const [destText, setDestText] = useState(
+    () => urlInit.current?.dest || 'Buffalo, NY'
+  );
+  const [destCoords, setDestCoords] = useState<{ lat: number; lon: number } | null>(() =>
+    urlInit.current ? null : { lat: 42.8864, lon: -78.8784 }
+  );
 
   const [departureLocal, setDepartureLocal] = useState(() =>
     toLocalDateTimeInputValue(new Date())
   );
-  const [loadWeight, setLoadWeight] = useState<string>('42000');
-  const [spacing, setSpacing] = useState<10 | 25 | 50>(25);
+  const [loadWeight, setLoadWeight] = useState<string>(
+    () => urlInit.current?.load || '42000'
+  );
+  const [spacing, setSpacing] = useState<10 | 25 | 50>(
+    () => urlInit.current?.spacing || 25
+  );
 
   const [backendWaking, setBackendWaking] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -87,6 +113,7 @@ export function App() {
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
   const [focusedCheckpoint, setFocusedCheckpoint] = useState<Checkpoint | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [mobileTab, setMobileTab] = useState<'routes' | 'map'>('routes');
 
   // Map & 0-48h forecast slider controls
@@ -95,6 +122,7 @@ export function App() {
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [showRoutes, setShowRoutes] = useState(true);
   const [showCheckpoints, setShowCheckpoints] = useState(true);
+  const [showRadar, setShowRadar] = useState(false);
 
   const requestIdRef = useRef(0);
   const runAnalysisRef = useRef<(overrides?: {
@@ -215,11 +243,28 @@ export function App() {
   const handleToggleHeatmap = useCallback(() => setShowHeatmap((v) => !v), []);
   const handleToggleRoutes = useCallback(() => setShowRoutes((v) => !v), []);
   const handleToggleCheckpoints = useCallback(() => setShowCheckpoints((v) => !v), []);
+  const handleToggleRadar = useCallback(() => setShowRadar((v) => !v), []);
   const handleTogglePlay = useCallback(() => setPlaying((p) => !p), []);
   const handleChangeHour = useCallback((h: number) => {
     setPlaying(false);
     setSliderHour(h);
   }, []);
+
+  function handleShareTrip() {
+    const sp = new URLSearchParams({
+      origin: originText.trim(),
+      dest: destText.trim(),
+      load: String(loadWeight || '42000'),
+      spacing: String(spacing),
+    });
+    const url = `${window.location.origin}${window.location.pathname}?${sp.toString()}`;
+    window.history.replaceState(null, '', `?${sp.toString()}`);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 1800);
+  }
 
   function handleSwap() {
     setOriginText(destText);
@@ -261,6 +306,15 @@ export function App() {
             {backendWaking && (
               <div className="waking-pill">Waking backend…</div>
             )}
+            <button
+              type="button"
+              className="rules-pill-btn"
+              onClick={handleShareTrip}
+              title="Copy shareable route URL"
+            >
+              {copiedLink ? <Check size={13} /> : <Share2 size={13} />}
+              {copiedLink ? 'Copied' : 'Share'}
+            </button>
             <button
               type="button"
               className="rules-pill-btn"
@@ -491,6 +545,7 @@ export function App() {
           showHeatmap={showHeatmap}
           showRoutes={showRoutes}
           showCheckpoints={showCheckpoints}
+          showRadar={showRadar}
           focusedCheckpoint={focusedCheckpoint}
         />
         <HeatmapSlider
@@ -505,6 +560,8 @@ export function App() {
           onToggleRoutes={handleToggleRoutes}
           showCheckpoints={showCheckpoints}
           onToggleCheckpoints={handleToggleCheckpoints}
+          showRadar={showRadar}
+          onToggleRadar={handleToggleRadar}
         />
       </main>
     </div>

@@ -16,6 +16,7 @@ from routing.adapters import (
     RoutingError,
     WeatherError,
     build_corridor_heatmap,
+    fetch_corridor_nws_alerts,
     fetch_forecasts_for_points,
     fetch_three_truck_routes,
     lookup_eta_weather,
@@ -209,6 +210,7 @@ class AnalyzeRoutesView(APIView):
                             "weather_available": False,
                             "wind_mph": None,
                             "wind_gust_mph": None,
+                            "temp_f": None,
                             "rain_in_hr": None,
                             "snow_in_hr": None,
                             "forecast_time_utc": None,
@@ -239,6 +241,7 @@ class AnalyzeRoutesView(APIView):
                             "weather_available": True,
                             "wind_mph": wx["wind_mph"],
                             "wind_gust_mph": wx["wind_gust_mph"],
+                            "temp_f": wx.get("temp_f"),
                             "rain_in_hr": wx["rain_in_hr"],
                             "snow_in_hr": wx["snow_in_hr"],
                             "forecast_time_utc": wx["forecast_time_utc"],
@@ -349,6 +352,13 @@ class AnalyzeRoutesView(APIView):
             forecast_days=forecast_days,
         )
 
+        # 9. Fetch official active NOAA NWS alerts along sample corridor points (fail-safe)
+        alert_pts = [(origin["lat"], origin["lon"]), (dest["lat"], dest["lon"])]
+        for rt in raw_routes[:2]:
+            if rt.get("midpoint"):
+                alert_pts.append(rt["midpoint"])
+        nws_alerts = fetch_corridor_nws_alerts(alert_pts)
+
         return Response(
             {
                 "origin": origin,
@@ -363,6 +373,7 @@ class AnalyzeRoutesView(APIView):
                 "deciding_rule": ranking["deciding_rule"],
                 "explanation": ranking["explanation"],
                 "best_departure": best_departure,
+                "alerts": nws_alerts,
                 "warnings": warnings,
                 "routes": ranking["ranked_routes"],
                 "heatmap": heatmap,

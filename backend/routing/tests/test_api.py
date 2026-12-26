@@ -93,6 +93,7 @@ def test_analyze_routes_happy_path_mocked():
                 "gust": [15.0] * 72,
                 "rain": [0.0] * 72,
                 "snow": [2.5 if is_bad else 0.0] * 72,
+                "temp_f": [28.0 if is_bad else 45.0] * 72,
             }
         return out
 
@@ -103,6 +104,7 @@ def test_analyze_routes_happy_path_mocked():
         ]),
         patch("routing.views.fetch_three_truck_routes", return_value=(fake_routes, [])),
         patch("routing.views.fetch_forecasts_for_points", side_effect=fake_weather),
+        patch("routing.views.fetch_corridor_nws_alerts", return_value=[{"event": "Winter Weather Advisory", "severity": "Moderate", "headline": "Winter Weather Advisory", "area_desc": "Sierra Nevada", "ends": None}]),
     ):
         resp = client.post(
             "/api/routes/analyze",
@@ -123,10 +125,12 @@ def test_analyze_routes_happy_path_mocked():
     assert len(body["heatmap"]["hours"]) == 49
     assert body["heatmap"]["anchor_kind"] == "departure"
     assert "best_departure" in body
+    assert len(body["alerts"]) == 1
     first_cp = body["routes"][0]["checkpoints"][0]
     assert "wind_base_label" in first_cp
     assert "rain_label" in first_cp
     assert "snow_label" in first_cp
+    assert "temp_f" in first_cp
 
 
 def test_weather_failure_returns_502_never_fakes_data():
@@ -211,6 +215,7 @@ def test_partial_midroute_missing_weather_marks_unknown_never_low():
         ]),
         patch("routing.views.fetch_three_truck_routes", return_value=(fake_routes, [])),
         patch("routing.views.fetch_forecasts_for_points", side_effect=partial_weather),
+        patch("routing.views.fetch_corridor_nws_alerts", return_value=[]),
     ):
         resp = client.post(
             "/api/routes/analyze",

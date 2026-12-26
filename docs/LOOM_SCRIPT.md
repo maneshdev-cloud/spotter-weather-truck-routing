@@ -11,7 +11,7 @@
 >
 > Within seconds of opening the live site, the app evaluates 3 distinct truck routes from **Cleveland to Buffalo** at a **42,000 lb** load weight and puts the recommendation right above the fold without scrolling: **Route 3 wins** over the faster Route 1 because avoiding shoreline wind keeps its distance-weighted average risk at `0.27` vs `0.33`.
 >
-> Notice on the map each Moderate checkpoint carries a colorblind-safe `[M]` symbol badge and amber segment coloring. Clicking any segment on a **Risk Timeline** bar zooms straight into that milepost and opens the full ETA + rule math popup, and scrubbing the **0 to 48-hour forecast slider** updates all corridors live at 60 FPS with zero network calls."
+> Inspired by top mobile apps like *Drive Weather* and *Weather on the Way*, the dashboard pairs the clickable Risk Timeline and SVG Corridor Wind/Gust Profile chart with live NOAA NWS active alerts, optional US NEXRAD Doppler radar tiles, shareable deep links, and 1-click Google Maps handoff—while keeping every Spotter risk threshold strictly enforced. Clicking any segment or chart dot zooms straight into that milepost, and scrubbing the **0 to 48-hour forecast slider** updates all corridors live at 60 FPS with zero network calls."
 
 *(Demo actions inside Minute 1: point to the top recommendation banner, click the Risk Timeline segment to zoom, click and drag the 0–48h slider across +24h.)*
 
@@ -37,7 +37,7 @@
 > 1. **Temporal alignment:** `wind_speed_10m` is instantaneous (nearest hour), while `rain` (incl. showers) and `snowfall` are preceding-hour totals (`[H, H+1)` bucket at `H+1`).
 > 2. **Render shared-IP Open-Meteo `429` resilience:** Because Render free tier shares outbound IPs, Open-Meteo can return `HTTP 429`. My weather adapter tries Open-Meteo first, then falls back cleanly to official **NOAA NWS (`api.weather.gov`)** gridpoint forecasts—separating freezing snow from liquid precip—without ever faking weather. If both upstreams fail, the API returns HTTP `502`.
 >
-> Here is `ruff check` (`0` warnings) and `pytest -v` running all **30 unit and API tests**, covering exact boundaries (`24.9/25`, `30,000/30,001`, `40,000/40,001`), DST spring-forward/fall-back ETAs, mid-route `Unknown` failures, and complete 5-checkpoint numerical verification."
+> Here is `ruff check` (`0` warnings) and `pytest -v` running all **31 unit and API tests**, covering exact boundaries (`24.9/25`, `30,000/30,001`, `40,000/40,001`), DST spring-forward/fall-back ETAs, mid-route `Unknown` failures, NWS alert fail-safe checks, and complete 5-checkpoint numerical verification."
 
 ---
 

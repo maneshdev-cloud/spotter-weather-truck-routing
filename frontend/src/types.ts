@@ -21,6 +21,7 @@ export interface Checkpoint {
   weather_available: boolean;
   wind_mph: number | null;
   wind_gust_mph: number | null;
+  temp_f?: number | null;
   rain_in_hr: number | null;
   snow_in_hr: number | null;
   forecast_time_utc: string | null;
@@ -116,6 +117,14 @@ export interface HeatmapPayload {
   hours: HeatmapHourFrame[];
 }
 
+export interface NwsAlert {
+  event: string;
+  severity: string;
+  headline: string;
+  area_desc: string;
+  ends: string | null;
+}
+
 export interface AnalyzeResponse {
   origin: PlaceOption;
   destination: PlaceOption;
@@ -129,6 +138,7 @@ export interface AnalyzeResponse {
   deciding_rule: string;
   explanation: string;
   best_departure?: BestDepartureRecommendation;
+  alerts?: NwsAlert[];
   warnings: string[];
   routes: RouteOption[];
   heatmap: HeatmapPayload;

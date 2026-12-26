@@ -87,9 +87,10 @@ def _fetch_open_meteo_chunk(
                 params={
                     "latitude": lats,
                     "longitude": lons,
-                    "hourly": "wind_speed_10m,wind_gusts_10m,rain,snowfall,weather_code",
+                    "hourly": "wind_speed_10m,wind_gusts_10m,rain,snowfall,temperature_2m,weather_code",
                     "wind_speed_unit": "mph",
                     "precipitation_unit": "inch",
+                    "temperature_unit": "fahrenheit",
                     "timezone": "UTC",
                     "forecast_days": forecast_days,
                 },
@@ -140,6 +141,13 @@ def _fetch_open_meteo_chunk(
             round(float(v) * snow_factor, 3) if v is not None else None
             for v in hourly.get("snowfall", [])
         ]
+        temp_is_c = "C" in str(units.get("temperature_2m", ""))
+        temps_f = [
+            round((float(v) * 9.0 / 5.0 + 32.0) if temp_is_c else float(v), 1)
+            if v is not None
+            else None
+            for v in hourly.get("temperature_2m", [])
+        ]
         normalized.append(
             {
                 "times": times,
@@ -147,6 +155,7 @@ def _fetch_open_meteo_chunk(
                 "gust": gusts,
                 "rain": rains,
                 "snow": snows,
+                "temp_f": temps_f,
             }
         )
 
@@ -256,7 +265,8 @@ def _parse_nws_grid_properties(props: dict, forecast_days: int = 4) -> dict:
         rains[i] = round(r, 3)
         snows[i] = round(s, 3)
 
-    return {"times": times, "wind": winds, "gust": gusts, "rain": rains, "snow": snows}
+    temp_f_arr = [round(t * 9.0 / 5.0 + 32.0, 1) if t is not None else None for t in temps]
+    return {"times": times, "wind": winds, "gust": gusts, "rain": rains, "snow": snows, "temp_f": temp_f_arr}
 
 
 def _fetch_single_nws_point(client: httpx.Client, lat: float, lon: float, forecast_days: int) -> dict | None:
@@ -483,6 +493,8 @@ def lookup_eta_weather(
 
     w = forecast["wind"][wind_idx]
     g = forecast["gust"][wind_idx]
+    temp_arr = forecast.get("temp_f") or []
+    t_f = temp_arr[wind_idx] if wind_idx < len(temp_arr) else None
     r = forecast["rain"][precip_idx]
     s = forecast["snow"][precip_idx]
     if w is None or r is None or s is None:
@@ -493,9 +505,67 @@ def lookup_eta_weather(
         "precip_hour_utc": times[precip_idx].isoformat().replace("+00:00", "Z"),
         "wind_mph": round(w, 1),
         "wind_gust_mph": round(g, 1) if g is not None else None,
+        "temp_f": round(t_f, 1) if t_f is not None else None,
         "rain_in_hr": round(r, 2),
         "snow_in_hr": round(s, 2),
     }
+
+
+def fetch_corridor_nws_alerts(sample_points: list[tuple[float, float]]) -> list[dict]:
+    """
+    Fetch active official NOAA NWS advisories/watches/warnings for up to 4 corridor anchor points.
+    Fail-safe and cached for 10 minutes: never raises or delays the primary route response.
+    """
+    unique_pts: list[tuple[float, float]] = []
+    seen_pts: set[tuple[float, float]] = set()
+    for lat, lon in sample_points:
+        pt = (round(float(lat), 1), round(float(lon), 1))
+        if pt not in seen_pts:
+            seen_pts.add(pt)
+            unique_pts.append(pt)
+        if len(unique_pts) >= 4:
+            break
+
+    if not unique_pts:
+        return []
+
+    sev_rank = {"Extreme": 0, "Severe": 1, "Moderate": 2, "Minor": 3, "Unknown": 4}
+    collected: list[dict] = []
+    seen_alerts: set[tuple[str, str]] = set()
+
+    with httpx.Client(timeout=3.5, headers=NWS_HEADERS, follow_redirects=True) as client:
+        for lat, lon in unique_pts:
+            ck = f"nws_alert:{lat:.1f}:{lon:.1f}"
+            feats = cache.get(ck)
+            if feats is None:
+                try:
+                    resp = client.get(
+                        "https://api.weather.gov/alerts/active",
+                        params={"point": f"{lat:.2f},{lon:.2f}", "status": "actual"},
+                    )
+                    feats = resp.json().get("features", []) if resp.status_code == 200 else []
+                    cache.set(ck, feats, timeout=600)
+                except (httpx.HTTPError, ValueError):
+                    feats = []
+            for feat in feats:
+                p = feat.get("properties") or {}
+                ev = str(p.get("event") or "").strip()
+                hl = str(p.get("headline") or ev).strip()
+                if not ev or (ev, hl) in seen_alerts:
+                    continue
+                seen_alerts.add((ev, hl))
+                collected.append(
+                    {
+                        "event": ev,
+                        "severity": str(p.get("severity") or "Moderate"),
+                        "headline": hl,
+                        "area_desc": str(p.get("areaDesc") or "")[:140],
+                        "ends": p.get("ends") or p.get("expires"),
+                    }
+                )
+
+    collected.sort(key=lambda a: sev_rank.get(a["severity"], 4))
+    return collected[:6]
 
 
 def build_corridor_heatmap(

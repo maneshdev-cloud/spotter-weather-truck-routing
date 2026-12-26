@@ -8,6 +8,7 @@ from routing.adapters.weather_adapter import (
     OPEN_METEO_COOLDOWN_KEY,
     WeatherError,
     _parse_nws_grid_properties,
+    fetch_corridor_nws_alerts,
     fetch_forecasts_for_points,
     lookup_eta_weather,
 )
@@ -72,6 +73,7 @@ def test_nws_grid_parser_units_rates_and_snow_separation():
     assert 39.8 <= wx["wind_gust_mph"] <= 40.2
     assert wx["rain_in_hr"] == 0.0
     assert 2.45 <= wx["snow_in_hr"] <= 2.55
+    assert 28.0 <= wx["temp_f"] <= 29.0
 
     # Hour outside snowfallAmount coverage remains Unknown (None), never faked as Low
     assert lookup_eta_weather(fc, now_hr + timedelta(hours=10)) is None
@@ -104,3 +106,11 @@ def test_open_meteo_429_falls_back_to_nws_and_double_outage_raises():
         pytest.raises(WeatherError),
     ):
         fetch_forecasts_for_points([(39.1, -120.2)], forecast_days=4, step_deg=0.1)
+
+
+def test_corridor_nws_alerts_failsafe_returns_empty_on_outage():
+    cache.clear()
+    import httpx
+    with patch("routing.adapters.weather_adapter.httpx.Client.get", side_effect=httpx.ConnectError("down")):
+        alerts = fetch_corridor_nws_alerts([(41.5, -81.7), (42.9, -78.9)])
+    assert alerts == []

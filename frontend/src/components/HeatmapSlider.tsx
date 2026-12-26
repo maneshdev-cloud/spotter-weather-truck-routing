@@ -14,6 +14,8 @@ interface Props {
   onToggleRoutes: () => void;
   showCheckpoints: boolean;
   onToggleCheckpoints: () => void;
+  showRadar: boolean;
+  onToggleRadar: () => void;
 }
 
 export function HeatmapSlider({
@@ -28,6 +30,8 @@ export function HeatmapSlider({
   onToggleRoutes,
   showCheckpoints,
   onToggleCheckpoints,
+  showRadar,
+  onToggleRadar,
 }: Props) {
   const frame = analysis?.heatmap.hours.find((h) => h.hour_offset === sliderHour);
   let maxWind = 0;
@@ -56,6 +60,7 @@ export function HeatmapSlider({
           <label><input type="checkbox" checked={showHeatmap} onChange={onToggleHeatmap} /> Heatmap</label>
           <label><input type="checkbox" checked={showRoutes} onChange={onToggleRoutes} /> Routes</label>
           <label><input type="checkbox" checked={showCheckpoints} onChange={onToggleCheckpoints} /> Checkpoints</label>
+          <label title="Overlay live US NOAA NEXRAD precipitation radar"><input type="checkbox" checked={showRadar} onChange={onToggleRadar} /> Live Radar</label>
         </div>
       </div>
 
@@ -91,8 +96,9 @@ export function HeatmapSlider({
         Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> &amp;{' '}
         <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> ·
         Truck routes: Valhalla (FOSSGIS) ·
-        Weather: <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> &amp;{' '}
-        <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> ·
+        Weather: <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a>,{' '}
+        <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> &amp;{' '}
+        <a href="https://mesonet.agron.iastate.edu/ogc/" target="_blank" rel="noreferrer">IEM NEXRAD</a> ·
         Geocode: <a href="https://photon.komoot.io" target="_blank" rel="noreferrer">Photon</a>
       </div>
     </div>

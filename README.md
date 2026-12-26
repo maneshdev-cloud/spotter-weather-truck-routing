@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/maneshdev-cloud/spotter-weather-truck-routing/actions/workflows/ci.yml/badge.svg)](https://github.com/maneshdev-cloud/spotter-weather-truck-routing/actions/workflows/ci.yml)
 
-**A React + Django truck safety router that ranks 3 commercial truck corridors using checkpoint-level ETA weather, cargo load escalation rules, and a GPU-driven 0–48 hour corridor heatmap.**
+**A React + Django truck safety router that ranks 3 commercial truck corridors using checkpoint-level ETA weather, cargo load escalation rules, active NOAA NWS alerts, an interactive corridor wind/gust chart, a live US NEXRAD radar toggle, and a GPU-driven 0–48 hour corridor heatmap.**
 
 - **Live Hosted App (Vercel):** https://spotter-weather-truck-routing-xi.vercel.app
 - **Backend API Health (Render Free Tier):** https://spotter-truck-routing-api-qlfj.onrender.com/api/health
@@ -123,7 +123,7 @@ Route 1 (`191.0 mi`, `185.1 min`, departed `2026-12-25T20:55:48Z`):
 ## Test Instructions
 
 ```bash
-# Backend lint + 30 unit & API tests (boundaries, DST/UTC, NWS parser, failure paths)
+# Backend lint + 31 unit & API tests (boundaries, DST/UTC, NWS parser/alerts, failure paths)
 cd backend
 ruff check routing config
 pytest -v
@@ -143,7 +143,7 @@ Automated CI runs all of the above on every push/PR in [`.github/workflows/ci.ym
 - **Free-Tier Cold Starts:** Render Free Web Services sleep after 15 minutes idle (~20–45s boot); the UI polls `/api/health` and shows `"Waking up free Render backend server..."` automatically.
 - **Public Upstream Rate Limits & No Commercial SLAs:** Open-Meteo enforces shared cloud IP limits (`429` falls back to NOAA NWS for US routes, using up to 20 synoptic clusters on coast-to-coast corridors). Valhalla FOSSGIS and Photon carry fair-use rate limits.
 - **Ephemeral In-Memory Cache:** Django `LocMemCache` clears on container sleep/restart.
-- **Attribution:** Map tiles by [OpenFreeMap](https://openfreemap.org) & [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright); Truck routing by Valhalla (FOSSGIS) / TomTom; Weather by [Open-Meteo](https://open-meteo.com) & [NOAA NWS](https://www.weather.gov); Geocoding by [Photon](https://photon.komoot.io).
+- **Attribution:** Map tiles by [OpenFreeMap](https://openfreemap.org) & [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright); Truck routing by Valhalla (FOSSGIS) / TomTom; Weather by [Open-Meteo](https://open-meteo.com), [NOAA NWS](https://www.weather.gov), & [IEM NEXRAD](https://mesonet.agron.iastate.edu/ogc/); Geocoding by [Photon](https://photon.komoot.io).
 
 ---
 

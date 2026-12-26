@@ -12,10 +12,13 @@ interface Props {
   showHeatmap: boolean;
   showRoutes: boolean;
   showCheckpoints: boolean;
+  showRadar: boolean;
   focusedCheckpoint: Checkpoint | null;
 }
 
 const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
+const IEM_NEXRAD_TILES =
+  'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png';
 
 export const MapView = memo(function MapView({
   analysis,
@@ -25,6 +28,7 @@ export const MapView = memo(function MapView({
   showHeatmap,
   showRoutes,
   showCheckpoints,
+  showRadar,
   focusedCheckpoint,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -93,6 +97,12 @@ export const MapView = memo(function MapView({
     map.on('load', () => {
       readyRef.current = true;
 
+      map.addSource('iem-nexrad-src', {
+        type: 'raster',
+        tiles: [IEM_NEXRAD_TILES],
+        tileSize: 256,
+        maxzoom: 12,
+      });
       map.addSource('corridor-heatmap-src', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
@@ -116,6 +126,15 @@ export const MapView = memo(function MapView({
       map.addSource('endpoints-src', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
+      });
+
+      // 0. Optional live US NEXRAD Doppler precipitation radar overlay (off by default)
+      map.addLayer({
+        id: 'iem-nexrad-layer',
+        type: 'raster',
+        source: 'iem-nexrad-src',
+        layout: { visibility: 'none' },
+        paint: { 'raster-opacity': 0.58 },
       });
 
       // 1. WebGL Heatmap layer (zero-worker-roundtrip paint property per hour across <=75 static points)
@@ -304,6 +323,14 @@ export const MapView = memo(function MapView({
         const color = RISK_COLORS[Number(p.risk_level)] || '#475569';
         const fmt = (v: unknown, unit: string) =>
           v === null || v === undefined || v === '' || v === 'null' ? 'Unknown' : `${v} ${unit}`;
+        const tempPart =
+          p.temp_f !== null && p.temp_f !== undefined && p.temp_f !== '' && p.temp_f !== 'null'
+            ? `<span>Temp: <b>${p.temp_f}°F</b></span>`
+            : `<span>Segment: <b>${p.segment_miles} mi</b></span>`;
+        const gustPart =
+          p.wind_gust_mph !== null && p.wind_gust_mph !== undefined && p.wind_gust_mph !== '' && p.wind_gust_mph !== 'null'
+            ? ` (gust ${p.wind_gust_mph})`
+            : '';
         const html = `
           <div class="map-popup">
             <div class="popup-head">
@@ -312,10 +339,10 @@ export const MapView = memo(function MapView({
             </div>
             <div class="popup-eta">ETA: ${p.eta_local}<br/><span class="muted">(${p.eta_utc})</span></div>
             <div class="popup-grid">
-              <span>Wind: <b>${fmt(p.wind_mph, 'mph')}</b></span>
+              <span>Wind: <b>${fmt(p.wind_mph, 'mph')}</b>${gustPart}</span>
               <span>Rain: <b>${fmt(p.rain_in_hr, 'in/hr')}</b></span>
               <span>Snow: <b>${fmt(p.snow_in_hr, 'in/hr')}</b></span>
-              <span>Segment: <b>${p.segment_miles} mi</b></span>
+              ${tempPart}
             </div>
             <div class="popup-reasons">${reasons.map((r) => `<div>• ${r}</div>`).join('')}</div>
           </div>
@@ -418,6 +445,8 @@ export const MapView = memo(function MapView({
           risk_badge: RISK_BADGES[cp.risk_level ?? -1] || '',
           risk_label: cp.risk_label,
           wind_mph: cp.wind_mph,
+          wind_gust_mph: cp.wind_gust_mph,
+          temp_f: cp.temp_f,
           rain_in_hr: cp.rain_in_hr,
           snow_in_hr: cp.snow_in_hr,
           eta_local: formatLocalTime(cp.eta_utc),
@@ -485,6 +514,7 @@ export const MapView = memo(function MapView({
         map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
       }
     };
+    setVis('iem-nexrad-layer', showRadar);
     setVis('corridor-heatmap-layer', showHeatmap);
     setVis('alt-routes-layer', showRoutes);
     setVis('active-route-casing', showRoutes);
@@ -492,7 +522,7 @@ export const MapView = memo(function MapView({
     setVis('no-travel-dash-layer', showRoutes);
     setVis('checkpoints-layer', showCheckpoints);
     setVis('checkpoints-badge-layer', showCheckpoints);
-  }, [showHeatmap, showRoutes, showCheckpoints]);
+  }, [showHeatmap, showRoutes, showCheckpoints, showRadar]);
 
   // Center on checkpoint clicked from sidebar table
   useEffect(() => {
