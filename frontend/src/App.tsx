@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeftRight,
   BookOpen,
   Check,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ListChecks,
   Loader2,
   Map as MapIcon,
+  MoreHorizontal,
   Navigation,
   Share2,
-  ShieldAlert,
   Truck,
 } from 'lucide-react';
 import { analyzeRoutes, waitForBackendWakeup } from './api';
@@ -115,6 +115,8 @@ export function App() {
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [mobileTab, setMobileTab] = useState<'routes' | 'map'>('routes');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [verdictOpen, setVerdictOpen] = useState(false);
 
   // Map & 0-48h forecast slider controls
   const [sliderHour, setSliderHour] = useState(0);
@@ -293,7 +295,7 @@ export function App() {
         </button>
       </div>
 
-      <aside className={`sidebar ${mobileTab === 'map' ? 'mobile-hidden' : ''}`}>
+      <aside className={`sidebar ${advancedOpen ? 'advanced-open' : ''} ${mobileTab === 'map' ? 'mobile-hidden' : ''}`}>
         <header className="brand-header">
           <div className="brand-title">
             <Truck size={20} />
@@ -308,25 +310,32 @@ export function App() {
             )}
             <button
               type="button"
-              className="rules-pill-btn"
+              className="advanced-toggle"
               onClick={handleShareTrip}
+              aria-label="Copy shareable route link"
               title="Copy shareable route URL"
             >
-              {copiedLink ? <Check size={13} /> : <Share2 size={13} />}
-              {copiedLink ? 'Copied' : 'Share'}
+              {copiedLink ? <Check size={16} /> : <Share2 size={16} />}
             </button>
             <button
               type="button"
-              className="rules-pill-btn"
-              onClick={() => setShowRulesModal((v) => !v)}
-              title="View exact wind/rain/snow/load rules"
+              className="advanced-toggle"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              aria-label="More options"
+              aria-expanded={advancedOpen}
+              title="More options"
             >
-              <BookOpen size={13} /> Rules
+              <MoreHorizontal size={18} />
             </button>
           </div>
         </header>
 
-        {showRulesModal && (
+        {advancedOpen && (
+          <button type="button" className="rules-pill-btn" onClick={() => setShowRulesModal((v) => !v)}>
+            <BookOpen size={13} /> Risk &amp; ranking rules
+          </button>
+        )}
+        {advancedOpen && showRulesModal && (
           <div className="rules-drawer">
             <strong>Exact Risk &amp; Ranking Rules</strong>
             <ul>
@@ -454,7 +463,7 @@ export function App() {
               </div>
             </div>
 
-            <div className="field">
+            <div className="field spacing-field">
               <label className="field-label">Checkpoint Spacing</label>
               <div className="spacing-group">
                 {([10, 25, 50] as const).map((sp) => (
@@ -504,37 +513,40 @@ export function App() {
             onApplyDeparture={handleApplySuggestedDeparture}
           />
         )}
+
+        <footer className="sidebar-footer-attr">
+          Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> &amp;{' '}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> ·
+          Routes: Valhalla · Weather:{' '}
+          <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a>,{' '}
+          <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> &amp;{' '}
+          <a href="https://mesonet.agron.iastate.edu/ogc/" target="_blank" rel="noreferrer">IEM</a> ·
+          Geocode: <a href="https://photon.komoot.io" target="_blank" rel="noreferrer">Photon</a>
+        </footer>
       </aside>
 
       <main className={`map-pane ${mobileTab === 'routes' ? 'mobile-hidden' : ''}`}>
         {analysis && analysis.routes.length > 0 && (
-          <div
-            className={`desktop-verdict-float ${
-              analysis.all_routes_no_travel
-                ? 'verdict-danger'
-                : analysis.recommended_has_unknown
-                ? 'verdict-warn'
-                : 'verdict-safe'
-            }`}
-          >
-            <div className="verdict-head">
-              {analysis.all_routes_no_travel ? (
-                <ShieldAlert size={16} />
-              ) : analysis.recommended_has_unknown ? (
-                <AlertTriangle size={16} />
-              ) : (
-                <CheckCircle2 size={16} />
-              )}
+          <div className="verdict-pill">
+            <div className="verdict-pill-head">
+              <span className="verdict-dot" style={{ background: analysis.all_routes_no_travel ? '#dc2626' : analysis.recommended_has_unknown ? '#f59e0b' : '#16a34a' }} />
               <span>
                 {analysis.all_routes_no_travel
                   ? `Do not depart — Least Bad: ${analysis.routes[0]?.name}`
                   : analysis.recommended_has_unknown
-                  ? `Incomplete Forecast (Unknown Data): ${analysis.routes[0]?.name}`
+                  ? `Incomplete forecast: ${analysis.routes[0]?.name}`
                   : `Recommended: ${analysis.routes[0]?.name}`}
               </span>
-              <span className="float-decider">{analysis.deciding_rule}</span>
+              <button type="button" aria-label="Why this route" aria-expanded={verdictOpen || analysis.all_routes_no_travel} onClick={() => setVerdictOpen((v) => !v)}>
+                {verdictOpen || analysis.all_routes_no_travel ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
             </div>
-            <p className="verdict-text">{analysis.explanation}</p>
+            {(verdictOpen || analysis.all_routes_no_travel) && (
+              <>
+                <p>{analysis.explanation}</p>
+                <p className="verdict-decider">{analysis.deciding_rule}</p>
+              </>
+            )}
           </div>
         )}
         <MapView
