@@ -229,31 +229,35 @@ html, body, #root {
 
 .composer-params {
   display: grid;
-  grid-template-columns: 1.72fr 0.95fr 0.88fr;
+  grid-template-columns: minmax(172px, 1.85fr) minmax(82px, 0.92fr) minmax(78px, 0.85fr);
   gap: 6px;
+  align-items: end;
 }
 .param-field {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  min-width: 0;
 }
-.param-field label,
-.param-field span,
+.param-field > label,
 .param-label-row {
+  height: 22px;
+  display: flex;
+  align-items: center;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
+  white-space: nowrap;
 }
 .param-label-row {
-  display: flex;
   justify-content: space-between;
-  align-items: center;
   gap: 4px;
 }
 .now-chip {
-  min-height: 24px;
-  padding: 2px 8px;
+  height: 20px;
+  padding: 0 7px;
   font-size: 11px;
+  line-height: 18px;
   font-weight: 600;
   font-family: inherit;
   border: 1px solid var(--line-strong);
@@ -269,14 +273,15 @@ html, body, #root {
 .param-field input,
 .param-field select {
   width: 100%;
-  height: 34px;
-  padding: 0 6px;
+  height: 36px;
+  padding: 0 7px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
   font-size: 12px;
   font-family: inherit;
+  box-sizing: border-box;
 }
 .param-field.field-invalid input {
   border-color: var(--risk-severe);
@@ -328,12 +333,17 @@ html, body, #root {
   gap: 4px;
 }
 .examples-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
 .example-chip {
-  padding: 4px 8px;
+  height: 30px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: var(--surface);
@@ -342,6 +352,9 @@ html, body, #root {
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
+}
+.example-chip:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 .example-chip:hover {
   border-color: var(--accent);
