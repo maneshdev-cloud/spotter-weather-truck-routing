@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
+.ruff_cache/
 db.sqlite3
 
 # Node / Frontend
@@ -15,8 +16,10 @@ frontend/.vercel
 .env
 .env.local
 
-# OS / Editors / Local
+# OS / Editors / Local Artifacts
 .DS_Store
 .qodo/
+local/
 *.mp4
+*.pdf
 agentID/

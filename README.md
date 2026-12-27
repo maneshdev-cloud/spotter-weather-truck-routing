@@ -147,10 +147,19 @@ Automated CI runs all of the above on every push/PR in [`.github/workflows/ci.ym
 
 ---
 
+## Repository Structure
+
+```text
+├── .github/workflows/ci.yml   # Automated backend lint/pytest + frontend tsc/build
+├── backend/                   # Django REST API (config/, routing/adapters/, routing/tests/)
+├── docs/                      # Deployment guide & live UI screenshot
+├── frontend/                  # React + Vite + TypeScript + MapLibre GL client
+├── render.yaml                # Render Blueprint specification
+└── README.md
+```
+
+---
+
 ## Project Docs
 
-- [Submission Pack & Pre-Submit Checklist](./SUBMISSION.md)
-- [Loom Walkthrough Script (Timestamped)](./docs/LOOM_SCRIPT.md)
-- [Likely Interview Questions & Code Guide](./docs/INTERVIEW_CODE_GUIDE.md)
 - [Zero-Card Deployment Guide](./docs/DEPLOYMENT_GUIDE.md)
-- [Phase 1 Research Summary PDF](./Spotter_Phase1_Research_Summary.pdf)
