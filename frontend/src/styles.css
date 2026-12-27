@@ -775,8 +775,8 @@ html, body, #root {
 .itinerary-item { border-bottom: 1px solid var(--line); background: var(--surface); }
 .itinerary-row {
   display: flex;
-  gap: 10px;
-  padding: 10px 18px;
+  gap: 9px;
+  padding: 7px 18px;
   cursor: pointer;
 }
 .itinerary-row:hover { background: var(--bg); }
@@ -827,11 +827,11 @@ html, body, #root {
 }
 
 .math-inline {
-  padding: 0 18px 12px 37px;
+  padding: 0 18px 8px 36px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
+  gap: 4px;
+  font-size: 11px;
 }
 .math-grid {
   display: grid;

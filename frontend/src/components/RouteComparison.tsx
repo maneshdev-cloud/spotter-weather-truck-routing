@@ -566,7 +566,7 @@ export const RouteComparison = memo(function RouteComparison({
                       <div className="itinerary-top">
                         <span className="itinerary-mile tabular">
                           Mile {cp.mile_marker.toFixed(0)}
-                          <small> · {cp.segment_miles.toFixed(1)} mi seg</small>
+                          <small> · {cp.segment_miles.toFixed(0)} mi</small>
                         </span>
                         <div className="itinerary-right">
                           <RiskDisplay
@@ -580,17 +580,16 @@ export const RouteComparison = memo(function RouteComparison({
 
                       <div className="itinerary-sub tabular">
                         {formatZoneTime(cp.eta_utc, cpTz)} (+{cp.hours_from_departure.toFixed(1)}h)
+                        {cp.weather_available && (
+                          <>
+                            {' · '}
+                            {cp.wind_mph?.toFixed(0)} mph
+                            {(cp.rain_in_hr ?? 0) > 0 ? ` · Rain ${cp.rain_in_hr?.toFixed(2)}″` : ''}
+                            {(cp.snow_in_hr ?? 0) > 0 ? ` · Snow ${cp.snow_in_hr?.toFixed(2)}″` : ''}
+                            {cp.temp_f !== null && cp.temp_f !== undefined ? ` · ${cp.temp_f.toFixed(0)}°F` : ''}
+                          </>
+                        )}
                       </div>
-
-                      {cp.weather_available && (
-                        <div className="itinerary-metrics tabular">
-                          Wind {cp.wind_mph?.toFixed(0)} mph
-                          {cp.wind_gust_mph !== null && ` (g${cp.wind_gust_mph.toFixed(0)})`}
-                          {' · '}
-                          Rain {cp.rain_in_hr?.toFixed(2)}″ · Snow {cp.snow_in_hr?.toFixed(2)}″
-                          {cp.temp_f !== null && cp.temp_f !== undefined ? ` · ${cp.temp_f.toFixed(0)}°F` : ''}
-                        </div>
-                      )}
 
                       {(hasFreezingPrecip || hasHighGust) && (
                         <div className="cp-advisories">
@@ -608,41 +607,20 @@ export const RouteComparison = memo(function RouteComparison({
                   {expanded && (
                     <div className="math-inline">
                       {cp.weather_available ? (
-                        <>
-                          <div className="math-grid tabular">
-                            <div>
-                              <span className="math-k">Wind:</span>{' '}
-                              <b>{cp.wind_mph?.toFixed(1)} mph</b> → {cp.wind_base_label}
-                              {cp.load_escalated && (
-                                <span className="math-load-tag">
-                                  {' '}(+{analysis.load_weight_lb.toLocaleString()} lb → {cp.wind_final_label})
-                                </span>
-                              )}
-                            </div>
-                            <div>
-                              <span className="math-k">Rain:</span>{' '}
-                              <b>{cp.rain_in_hr?.toFixed(2)} in/hr</b> → {cp.rain_label}
-                            </div>
-                            <div>
-                              <span className="math-k">Snow:</span>{' '}
-                              <b>{cp.snow_in_hr?.toFixed(2)} in/hr</b> → {cp.snow_label}
-                            </div>
-                            <div>
-                              <span className="math-k">Load:</span>{' '}
-                              <b>{analysis.load_weight_lb.toLocaleString()} lb</b>
-                            </div>
+                        <div className="math-verdict tabular">
+                          <div>
+                            Wind <b>{cp.wind_mph?.toFixed(1)}</b> ({cp.wind_final_label}) · Rain{' '}
+                            <b>{cp.rain_in_hr?.toFixed(2)}″</b> ({cp.rain_label}) · Snow{' '}
+                            <b>{cp.snow_in_hr?.toFixed(2)}″</b> ({cp.snow_label}) ·{' '}
+                            {(analysis.load_weight_lb / 1000).toFixed(0)}k lb → <b>{cp.risk_label}</b>
                           </div>
-                          <div className="math-verdict tabular">
-                            max({cp.wind_final_label}, {cp.rain_label}, {cp.snow_label}) ={' '}
-                            <b>{cp.risk_label}</b> · {cp.reasons.join('; ')}
-                            <br />
-                            <span className="muted">
-                              ETA {formatUtcTime(cp.eta_utc)}
-                              {cp.precip_hour_utc &&
-                                ` · Wind bucket ${formatUtcTime(cp.forecast_time_utc || cp.eta_utc)} · Precip bucket ${formatUtcTime(cp.precip_hour_utc)}`}
-                            </span>
+                          <div className="muted">
+                            {cp.reasons[0]} · ETA {formatUtcTime(cp.eta_utc)}
+                            {cp.precip_hour_utc
+                              ? ` (W ${formatUtcTime(cp.forecast_time_utc || cp.eta_utc)} / P ${formatUtcTime(cp.precip_hour_utc)})`
+                              : ''}
                           </div>
-                        </>
+                        </div>
                       ) : (
                         <div className="math-verdict muted">{cp.reasons.join('; ')}</div>
                       )}
