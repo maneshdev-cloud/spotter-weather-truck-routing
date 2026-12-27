@@ -220,6 +220,10 @@ export function App() {
 
   const [submittedAttempt, setSubmittedAttempt] = useState(false);
   const [backendWaking, setBackendWaking] = useState(false);
+  const [backendReadyToast, setBackendReadyToast] = useState(false);
+  const [backendWakeFailed, setBackendWakeFailed] = useState(false);
+  const [wakeSeconds, setWakeSeconds] = useState(0);
+  const wasWakingRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
@@ -290,15 +294,59 @@ export function App() {
     []
   );
 
+  const handleWakeChange = useCallback((waking: boolean) => {
+    setBackendWaking(waking);
+    if (waking) {
+      wasWakingRef.current = true;
+      setBackendWakeFailed(false);
+      setBackendReadyToast(false);
+    } else if (wasWakingRef.current) {
+      wasWakingRef.current = false;
+      setBackendReadyToast(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!backendWaking) {
+      setWakeSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setWakeSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [backendWaking]);
+
+  useEffect(() => {
+    if (!backendReadyToast) return;
+    const id = window.setTimeout(() => setBackendReadyToast(false), 4000);
+    return () => window.clearTimeout(id);
+  }, [backendReadyToast]);
+
+  const retryBackendWake = useCallback(() => {
+    setBackendWakeFailed(false);
+    waitForBackendWakeup(handleWakeChange)
+      .then((ok) => {
+        if (!ok) setBackendWakeFailed(true);
+      })
+      .catch(() => setBackendWakeFailed(true));
+  }, [handleWakeChange]);
+
   // Only auto-run on load if a shared trip already lives in the URL query string
   useEffect(() => {
     let active = true;
     const init = urlInit.current;
     if (!init) {
-      // Quietly pre-warm backend health check without blocking or auto-running a default trip
+      // Quietly pre-warm backend health check without blocking user input
       waitForBackendWakeup((w) => {
-        if (active) setBackendWaking(w);
-      }).catch(() => {});
+        if (active) handleWakeChange(w);
+      })
+        .then((ok) => {
+          if (active && !ok) setBackendWakeFailed(true);
+        })
+        .catch(() => {
+          if (active) setBackendWakeFailed(true);
+        });
       return () => {
         active = false;
       };
@@ -306,11 +354,12 @@ export function App() {
 
     (async () => {
       const awake = await waitForBackendWakeup((w) => {
-        if (active) setBackendWaking(w);
+        if (active) handleWakeChange(w);
       });
       if (!active) return;
       if (!awake) {
-        setError('Backend server took too long to wake up. Click "Analyze Routes" to retry.');
+        setBackendWakeFailed(true);
+        setError('Backend server took too long to wake up. Click "Retry" or "Analyze Routes".');
         return;
       }
       if (requestIdRef.current === 0) {
@@ -412,7 +461,7 @@ export function App() {
         payload.departure_local = dLocal;
       }
 
-      const data = await analyzeRoutes(payload, (w) => setBackendWaking(w));
+      const data = await analyzeRoutes(payload, handleWakeChange);
       if (reqId !== requestIdRef.current) return;
 
       const resolvedOriginTz = data.origin.timezone || overrides?.originTz || 'America/New_York';
@@ -731,7 +780,8 @@ export function App() {
           <button type="submit" className="submit-btn" disabled={loading}>
             {loading ? (
               <>
-                <Loader2 size={15} className="spin" /> Analyzing Corridor…
+                <Loader2 size={15} className="spin" />{' '}
+                {backendWaking ? `Waking Server (${wakeSeconds}s) & Analyzing…` : 'Analyzing Corridor…'}
               </>
             ) : (
               'Analyze Routes'
@@ -779,9 +829,41 @@ export function App() {
         </form>
 
         {backendWaking && (
-          <div className="waking-banner">
-            <Loader2 size={14} className="spin" />
-            <span>Waking free Render backend (20–45s on cold start)…</span>
+          <div className="waking-banner" role="status" aria-live="polite">
+            <div className="waking-bar-track" aria-hidden="true">
+              <div className="waking-bar-fill" />
+            </div>
+            <div className="waking-row">
+              <Loader2 size={14} className="spin" />
+              <div className="waking-copy">
+                <strong>
+                  Waking routing server ({wakeSeconds}s)…
+                </strong>
+                <span>Free Render cold start takes ~20–45s. Fill in your trip details now.</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {!backendWaking && backendReadyToast && (
+          <div className="ready-banner" role="status" aria-live="polite">
+            <span className="ready-dot" />
+            <span>Routing server is awake and ready.</span>
+          </div>
+        )}
+
+        {!backendWaking && backendWakeFailed && (
+          <div className="waking-banner waking-banner-warn" role="status">
+            <div className="waking-row">
+              <AlertTriangle size={14} />
+              <div className="waking-copy">
+                <strong>Server still starting up</strong>
+                <span>Wait a moment or retry waking the backend.</span>
+              </div>
+              <button type="button" className="retry-wake-btn" onClick={retryBackendWake}>
+                Retry
+              </button>
+            </div>
           </div>
         )}
 
@@ -815,6 +897,18 @@ export function App() {
             <p>
               Enter or click any point on the US map to pick your origin &amp; destination, or tap any <b>Example</b> trip to compare 3 routes and 48h heat &amp; wind.
             </p>
+            {backendWaking && (
+              <div className="prompt-server-status waking">
+                <Loader2 size={13} className="spin" />
+                <span>Warming up server ({wakeSeconds}s) while you fill your trip…</span>
+              </div>
+            )}
+            {!backendWaking && backendReadyToast && (
+              <div className="prompt-server-status ready">
+                <span className="ready-dot" />
+                <span>Server awake &amp; ready</span>
+              </div>
+            )}
           </div>
         )}
 

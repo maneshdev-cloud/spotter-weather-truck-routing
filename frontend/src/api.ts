@@ -23,7 +23,7 @@ export async function pingHealthOnce(): Promise<boolean> {
 }
 
 export async function waitForBackendWakeup(onWaking: (waking: boolean) => void): Promise<boolean> {
-  const fastTimer = window.setTimeout(() => onWaking(true), 1200);
+  const fastTimer = window.setTimeout(() => onWaking(true), 500);
   const firstOk = await pingHealthOnce();
   window.clearTimeout(fastTimer);
   if (firstOk) {
@@ -32,8 +32,8 @@ export async function waitForBackendWakeup(onWaking: (waking: boolean) => void):
   }
 
   onWaking(true);
-  for (let attempt = 0; attempt < 20; attempt++) {
-    await new Promise((r) => window.setTimeout(r, 2500));
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await new Promise((r) => window.setTimeout(r, 2200));
     if (await pingHealthOnce()) {
       onWaking(false);
       return true;
