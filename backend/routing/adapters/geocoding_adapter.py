@@ -30,6 +30,21 @@ _US_STATE_END_RE = re.compile(
 )
 _CA_PROVINCE_RE = re.compile(r",\s*(?:ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|NT|YT|NU|Canada|UK|England|France|Germany|Mexico|India|Australia)\b", re.IGNORECASE)
 
+_US_STATE_NAMES: dict[str, str] = {
+    "AL": "alabama", "AK": "alaska", "AZ": "arizona", "AR": "arkansas", "CA": "california",
+    "CO": "colorado", "CT": "connecticut", "DE": "delaware", "DC": "district of columbia",
+    "FL": "florida", "GA": "georgia", "HI": "hawaii", "ID": "idaho", "IL": "illinois",
+    "IN": "indiana", "IA": "iowa", "KS": "kansas", "KY": "kentucky", "LA": "louisiana",
+    "ME": "maine", "MD": "maryland", "MA": "massachusetts", "MI": "michigan", "MN": "minnesota",
+    "MS": "mississippi", "MO": "missouri", "MT": "montana", "NE": "nebraska", "NV": "nevada",
+    "NH": "new hampshire", "NJ": "new jersey", "NM": "new mexico", "NY": "new york",
+    "NC": "north carolina", "ND": "north dakota", "OH": "ohio", "OK": "oklahoma", "OR": "oregon",
+    "PA": "pennsylvania", "RI": "rhode island", "SC": "south carolina", "SD": "south dakota",
+    "TN": "tennessee", "TX": "texas", "UT": "utah", "VT": "vermont", "VA": "virginia",
+    "WA": "washington", "WV": "west virginia", "WI": "wisconsin", "WY": "wyoming",
+}
+_US_NAME_TO_ABBR: dict[str, str] = {v: k for k, v in _US_STATE_NAMES.items()}
+
 
 class GeocodingError(Exception):
     pass
@@ -160,10 +175,57 @@ def _search_photon_raw(client: httpx.Client, q: str, limit: int, bbox: str | Non
     return out
 
 
+def _search_open_meteo_raw(client: httpx.Client, q: str, limit: int) -> list[dict]:
+    parts = [p.strip() for p in q.split(",") if p.strip()]
+    name_query = parts[0] if parts else q
+    state_hint = parts[1].lower() if len(parts) > 1 else ""
+    expected_state = ""
+    if state_hint and state_hint not in ("us", "usa", "united states"):
+        expected_state = _US_STATE_NAMES.get(state_hint.upper(), state_hint)
+
+    resp = client.get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={"name": name_query, "count": max(limit, 8), "language": "en", "format": "json"},
+    )
+    if resp.status_code != 200:
+        return []
+
+    out: list[dict] = []
+    for item in resp.json().get("results", []):
+        if "latitude" not in item or "longitude" not in item:
+            continue
+        admin1 = str(item.get("admin1") or "").strip()
+        country_code = str(item.get("country_code") or "").upper()
+        if (
+            expected_state
+            and country_code == "US"
+            and expected_state not in admin1.lower()
+            and admin1.lower() not in expected_state
+        ):
+            continue
+        abbr = _US_NAME_TO_ABBR.get(admin1.lower())
+        state_disp = abbr or admin1
+        label_parts = [item.get("name"), state_disp, country_code]
+        label = ", ".join(str(p).strip() for p in label_parts if p)
+        out.append(
+            {
+                "label": label,
+                "lat": round(float(item["latitude"]), 5),
+                "lon": round(float(item["longitude"]), 5),
+                "country": country_code,
+                "timezone": item.get("timezone")
+                or get_iana_timezone(float(item["latitude"]), float(item["longitude"])),
+                "provider": "open_meteo_geo",
+            }
+        )
+    return out
+
+
 def search_places_with_meta(query: str, limit: int = 5) -> tuple[list[dict], str | None]:
     """
     US-strict location search safe for interactive autocomplete.
-    Returns `(us_results, non_us_message)` without ever sending keystrokes to Nominatim.
+    Uses TomTom/Geoapify if configured, otherwise pairs Open-Meteo Geocoding
+    and Komoot Photon without ever sending typeahead keystrokes to Nominatim.
     """
     q = (query or "").strip()
     if len(q) < 2:
@@ -182,15 +244,26 @@ def search_places_with_meta(query: str, limit: int = 5) -> tuple[list[dict], str
     explicit_foreign = bool(_CA_PROVINCE_RE.search(q)) and not (
         re.search(r",\s*CA\b", q) and "canada" not in q.lower()
     )
+    looks_like_street = bool(re.match(r"^\d+\s", q))
 
-    with httpx.Client(timeout=10.0, headers={"User-Agent": USER_AGENT}) as client:
+    with httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT}) as client:
         try:
             if tomtom_key and not explicit_foreign:
                 us_results = _search_tomtom(client, q, limit, tomtom_key)
             if not us_results and geoapify_key and not explicit_foreign:
                 us_results = _search_geoapify(client, q, limit, geoapify_key)
+
+            raw_hits: list[dict] = []
             if not us_results:
-                raw_hits = _search_photon_raw(client, q, max(limit, 7), None if explicit_foreign else US_BBOX)
+                if looks_like_street:
+                    raw_hits = _search_photon_raw(client, q, max(limit, 7), None if explicit_foreign else US_BBOX)
+                    if not raw_hits:
+                        raw_hits = _search_open_meteo_raw(client, q, max(limit, 8))
+                else:
+                    raw_hits = _search_open_meteo_raw(client, q, max(limit, 8))
+                    if not raw_hits:
+                        raw_hits = _search_photon_raw(client, q, max(limit, 7), None if explicit_foreign else US_BBOX)
+
                 us_results = [
                     r
                     for r in raw_hits
@@ -303,3 +376,81 @@ def resolve_place(query: str, lat: float | None = None, lon: float | None = None
     raise GeocodingError(
         f"Could not find a US location matching '{q}'. Try 'City, ST' or a street address."
     )
+
+
+def reverse_place_with_weather(lat: float, lon: float) -> dict:
+    """Reverse-geocode a clicked map point inside US bounds and fetch current live weather."""
+    la, lo = round(float(lat), 5), round(float(lon), 5)
+    if not is_us_coords(la, lo):
+        return {
+            "in_us": False,
+            "lat": la,
+            "lon": lo,
+            "label": f"{la:.2f}, {lo:.2f}",
+            "timezone": None,
+            "non_us_message": "US routes only: selected map point is outside the United States.",
+            "current": None,
+        }
+
+    cache_k = f"rev_pt:{la:.3f}:{lo:.3f}"
+    cached = cache.get(cache_k)
+    if cached is not None:
+        return cached
+
+    label = f"US Location ({la:.2f}, {lo:.2f})"
+    current_wx: dict | None = None
+    with httpx.Client(timeout=6.0, headers={"User-Agent": USER_AGENT}) as client:
+        try:
+            rev = client.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={"lat": la, "lon": lo, "format": "jsonv2", "zoom": 10},
+            )
+            if rev.status_code == 200:
+                rdata = rev.json()
+                addr = rdata.get("address") or {}
+                city = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("county")
+                st = addr.get("state")
+                st_abbr = _US_NAME_TO_ABBR.get(str(st).lower(), st) if st else None
+                if city and st_abbr:
+                    label = f"{city}, {st_abbr}"
+                elif rdata.get("name"):
+                    label = str(rdata["name"])
+        except httpx.HTTPError:
+            pass
+
+        try:
+            wx = client.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": la,
+                    "longitude": lo,
+                    "current": "temperature_2m,wind_speed_10m,wind_direction_10m,precipitation,snowfall",
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                },
+            )
+            if wx.status_code == 200:
+                cur = wx.json().get("current") or {}
+                if "wind_speed_10m" in cur:
+                    current_wx = {
+                        "temp_f": cur.get("temperature_2m"),
+                        "wind_mph": cur.get("wind_speed_10m"),
+                        "wind_dir": cur.get("wind_direction_10m"),
+                        "rain_in_hr": cur.get("precipitation"),
+                        "snow_in_hr": cur.get("snowfall"),
+                    }
+        except httpx.HTTPError:
+            pass
+
+    payload = {
+        "in_us": True,
+        "lat": la,
+        "lon": lo,
+        "label": label,
+        "timezone": get_iana_timezone(la, lo),
+        "non_us_message": None,
+        "current": current_wx,
+    }
+    cache.set(cache_k, payload, timeout=300)
+    return payload

@@ -1,5 +1,23 @@
 export type RiskLevelNum = 0 | 1 | 2 | 3 | 4;
 
+export type MapBaseStyle = 'street' | 'satellite';
+
+export interface ReversePointInfo {
+  in_us: boolean;
+  lat: number;
+  lon: number;
+  label: string;
+  timezone: string | null;
+  non_us_message: string | null;
+  current: {
+    temp_f?: number | null;
+    wind_mph?: number | null;
+    wind_dir?: number | null;
+    rain_in_hr?: number | null;
+    snow_in_hr?: number | null;
+  } | null;
+}
+
 export interface PlaceOption {
   label: string;
   lat: number;

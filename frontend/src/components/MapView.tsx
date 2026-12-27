@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { reverseGeocodePoint } from '../api';
 import { TOKENS } from '../tokens';
-import type { AnalyzeResponse, Checkpoint } from '../types';
+import type { AnalyzeResponse, Checkpoint, MapBaseStyle, PlaceOption } from '../types';
 import { RISK_BADGES, RISK_COLORS, formatZoneTime } from '../utils';
 
 interface Props {
@@ -10,31 +11,49 @@ interface Props {
   selectedRouteId: string | null;
   onSelectRoute: (routeId: string) => void;
   sliderHour: number;
+  mapStyle: MapBaseStyle;
   showHeatmap: boolean;
   showWindArrows: boolean;
   showRoutes: boolean;
   showCheckpoints: boolean;
   showRadar: boolean;
   focusedCheckpoint: Checkpoint | null;
+  originPoint: { label: string; lat: number; lon: number } | null;
+  destPoint: { label: string; lat: number; lon: number } | null;
+  onPickMapPoint: (role: 'origin' | 'destination', place: PlaceOption) => void;
 }
 
 const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
+const USGS_SATELLITE_TILES =
+  'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
 const IEM_NEXRAD_TILES =
   'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png';
+const BASE_FILL_LAYERS = [
+  'background',
+  'park',
+  'water',
+  'landcover_ice_shelf',
+  'landcover_glacier',
+  'landuse_residential',
+  'landcover_wood',
+  'building',
+  'aeroway-area',
+  'road_area_pier',
+];
 
 function hexToRgbaTuple(hex: string, alpha: number): [number, number, number, number] {
   const clean = hex.replace('#', '');
   const n = parseInt(clean, 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, alpha];
+  return [((n >> 16) & 255) / 255, ((n & 255) & 255) / 255, (n & 255) / 255, alpha];
 }
 
 const RISK_RGBA: Record<number, [number, number, number, number]> = {
-  [-1]: hexToRgbaTuple(TOKENS.color.unknown, 0.30),
-  0: hexToRgbaTuple(TOKENS.color.low, 0.28),
-  1: hexToRgbaTuple(TOKENS.color.moderate, 0.34),
-  2: hexToRgbaTuple(TOKENS.color.high, 0.38),
-  3: hexToRgbaTuple(TOKENS.color.severe, 0.42),
-  4: hexToRgbaTuple(TOKENS.color.noTravel, 0.48),
+  [-1]: hexToRgbaTuple(TOKENS.color.unknown, 0.36),
+  0: hexToRgbaTuple(TOKENS.color.low, 0.40),
+  1: hexToRgbaTuple(TOKENS.color.moderate, 0.52),
+  2: hexToRgbaTuple(TOKENS.color.high, 0.60),
+  3: hexToRgbaTuple(TOKENS.color.severe, 0.68),
+  4: hexToRgbaTuple(TOKENS.color.noTravel, 0.72),
 };
 
 class CorridorBandWebGLLayer implements maplibregl.CustomLayerInterface {
@@ -156,7 +175,7 @@ class CorridorBandWebGLLayer implements maplibregl.CustomLayerInterface {
     gl.uniformMatrix4fv(this.uMatrixLoc, false, matrix as Float32List);
     const z = this.map.getZoom();
     const dpr = window.devicePixelRatio || 1;
-    const radiusPx = Math.max(36, Math.min(84, 22 + z * 5.2)) * dpr;
+    const radiusPx = Math.max(38, Math.min(90, 24 + z * 5.4)) * dpr;
     gl.uniform1f(this.uSizeLoc, radiusPx);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
@@ -307,12 +326,16 @@ export const MapView = memo(function MapView({
   selectedRouteId,
   onSelectRoute,
   sliderHour,
+  mapStyle,
   showHeatmap,
   showWindArrows,
   showRoutes,
   showCheckpoints,
   showRadar,
   focusedCheckpoint,
+  originPoint,
+  destPoint,
+  onPickMapPoint,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const arrowCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -322,32 +345,41 @@ export const MapView = memo(function MapView({
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const fittedAnalysisRef = useRef<AnalyzeResponse | null>(null);
   const pendingBoundsFitRef = useRef(false);
+  const pickAbortRef = useRef<AbortController | null>(null);
 
   const latestStateRef = useRef({
     analysis,
     selectedRouteId,
     sliderHour,
+    mapStyle,
     showHeatmap,
     showWindArrows,
     showRoutes,
     showCheckpoints,
     showRadar,
+    originPoint,
+    destPoint,
   });
   latestStateRef.current = {
     analysis,
     selectedRouteId,
     sliderHour,
+    mapStyle,
     showHeatmap,
     showWindArrows,
     showRoutes,
     showCheckpoints,
     showRadar,
+    originPoint,
+    destPoint,
   };
 
   const onSelectRouteRef = useRef(onSelectRoute);
   onSelectRouteRef.current = onSelectRoute;
+  const onPickMapPointRef = useRef(onPickMapPoint);
+  onPickMapPointRef.current = onPickMapPoint;
 
-  // Precompute Mercator positions + 49 Float32Array RGBA color buffers ONCE per analysis
+  // Precompute dense continuous Mercator corridor band + 49 Float32Array RGBA color buffers ONCE per analysis
   const { positions, count, colorBuffers, arrowsList } = useMemo(() => {
     if (!analysis || analysis.heatmap.hours.length === 0) {
       return {
@@ -359,7 +391,7 @@ export const MapView = memo(function MapView({
     }
 
     const ptIndexMap = new Map<string, number>();
-    const points: {
+    const stations: {
       lat: number;
       lon: number;
       riskByHour: Record<number, number>;
@@ -372,21 +404,55 @@ export const MapView = memo(function MapView({
         const key = `${lat},${lon}`;
         let pIdx = ptIndexMap.get(key);
         if (pIdx === undefined) {
-          pIdx = points.length;
+          pIdx = stations.length;
           ptIndexMap.set(key, pIdx);
-          points.push({ lat, lon, riskByHour: {}, dirs: {} });
+          stations.push({ lat, lon, riskByHour: {}, dirs: {} });
         }
-        points[pIdx].riskByHour[frame.hour_offset] = rLvl;
+        stations[pIdx].riskByHour[frame.hour_offset] = rLvl;
         if (wDir !== null && wDir !== undefined && Number.isFinite(wDir)) {
-          points[pIdx].dirs[frame.hour_offset] = (Math.round(wDir) + 180) % 360;
+          stations[pIdx].dirs[frame.hour_offset] = (Math.round(wDir) + 180) % 360;
         }
       }
     }
 
-    const n = points.length;
+    const bandPoints: { lat: number; lon: number; riskByHour: Record<number, number> }[] =
+      stations.map((s) => ({ lat: s.lat, lon: s.lon, riskByHour: s.riskByHour }));
+
+    if (stations.length > 0) {
+      const findNearestStation = (lat: number, lon: number) => {
+        let best = stations[0];
+        let bestD2 = Infinity;
+        for (let i = 0; i < stations.length; i++) {
+          const st = stations[i];
+          const d2 = (st.lat - lat) ** 2 + (st.lon - lon) ** 2;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            best = st;
+          }
+        }
+        return best;
+      };
+
+      for (const r of analysis.routes) {
+        const coords = r.geometry.coordinates;
+        let lastLat = -999;
+        let lastLon = -999;
+        const step = Math.max(1, Math.floor(coords.length / 260));
+        for (let i = 0; i < coords.length; i += step) {
+          const [lon, lat] = coords[i];
+          if ((lat - lastLat) ** 2 + (lon - lastLon) ** 2 < 0.0022) continue;
+          lastLat = lat;
+          lastLon = lon;
+          const st = findNearestStation(lat, lon);
+          bandPoints.push({ lat, lon, riskByHour: st.riskByHour });
+        }
+      }
+    }
+
+    const n = bandPoints.length;
     const posArr = new Float32Array(n * 2);
     for (let i = 0; i < n; i++) {
-      const m = maplibregl.MercatorCoordinate.fromLngLat([points[i].lon, points[i].lat]);
+      const m = maplibregl.MercatorCoordinate.fromLngLat([bandPoints[i].lon, bandPoints[i].lat]);
       posArr[i * 2] = m.x;
       posArr[i * 2 + 1] = m.y;
     }
@@ -395,7 +461,7 @@ export const MapView = memo(function MapView({
     for (let h = 0; h <= 48; h++) {
       const buf = new Float32Array(n * 4);
       for (let i = 0; i < n; i++) {
-        const rLvl = points[i].riskByHour[h] ?? -1;
+        const rLvl = bandPoints[i].riskByHour[h] ?? -1;
         const [r, g, b, a] = RISK_RGBA[rLvl] || RISK_RGBA[-1];
         buf[i * 4] = r;
         buf[i * 4 + 1] = g;
@@ -405,7 +471,7 @@ export const MapView = memo(function MapView({
       buffers[h] = buf;
     }
 
-    const spacedArrows: { lon: number; lat: number; dirs: Record<number, number> }[] = points.map(
+    const spacedArrows: { lon: number; lat: number; dirs: Record<number, number> }[] = stations.map(
       (pt) => ({ lon: pt.lon, lat: pt.lat, dirs: pt.dirs })
     );
 
@@ -464,6 +530,7 @@ export const MapView = memo(function MapView({
       const segSrc = map.getSource('active-segments-src') as maplibregl.GeoJSONSource | undefined;
       const cpSrc = map.getSource('checkpoints-src') as maplibregl.GeoJSONSource | undefined;
       const epSrc = map.getSource('endpoints-src') as maplibregl.GeoJSONSource | undefined;
+      const previewSrc = map.getSource('preview-line-src') as maplibregl.GeoJSONSource | undefined;
 
       if (!data || data.routes.length === 0) {
         const empty = { type: 'FeatureCollection' as const, features: [] };
@@ -471,10 +538,42 @@ export const MapView = memo(function MapView({
         actSrc?.setData(empty);
         segSrc?.setData(empty);
         cpSrc?.setData(empty);
-        epSrc?.setData(empty);
         fittedAnalysisRef.current = null;
+
+        const { originPoint: op, destPoint: dp } = latestStateRef.current;
+        const ptFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
+        if (op) {
+          ptFeatures.push({
+            type: 'Feature',
+            properties: { kind: 'origin', tag: 'A' },
+            geometry: { type: 'Point', coordinates: [op.lon, op.lat] },
+          });
+        }
+        if (dp) {
+          ptFeatures.push({
+            type: 'Feature',
+            properties: { kind: 'destination', tag: 'B' },
+            geometry: { type: 'Point', coordinates: [dp.lon, dp.lat] },
+          });
+        }
+        epSrc?.setData({ type: 'FeatureCollection', features: ptFeatures });
+        previewSrc?.setData(
+          op && dp
+            ? {
+                type: 'FeatureCollection',
+                features: [
+                  {
+                    type: 'Feature',
+                    properties: {},
+                    geometry: { type: 'LineString', coordinates: [[op.lon, op.lat], [dp.lon, dp.lat]] },
+                  },
+                ],
+              }
+            : empty
+        );
         return;
       }
+      previewSrc?.setData({ type: 'FeatureCollection', features: [] });
 
       const active = data.routes.find((r) => r.id === routeId) || data.routes[0];
       const others = data.routes.filter((r) => r.id !== active.id);
@@ -612,6 +711,24 @@ export const MapView = memo(function MapView({
     map.on('load', () => {
       readyRef.current = true;
 
+      map.addSource('usgs-satellite-src', {
+        type: 'raster',
+        tiles: [USGS_SATELLITE_TILES],
+        tileSize: 256,
+        maxzoom: 16,
+      });
+      const beforeLabelsId = map.getLayer('highway_path') ? 'highway_path' : undefined;
+      map.addLayer(
+        {
+          id: 'usgs-satellite-layer',
+          type: 'raster',
+          source: 'usgs-satellite-src',
+          layout: { visibility: latestStateRef.current.mapStyle === 'satellite' ? 'visible' : 'none' },
+          paint: { 'raster-opacity': 1 },
+        },
+        beforeLabelsId
+      );
+
       map.addSource('iem-nexrad-src', {
         type: 'raster',
         tiles: [IEM_NEXRAD_TILES],
@@ -637,6 +754,38 @@ export const MapView = memo(function MapView({
       map.addSource('endpoints-src', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
+      });
+      map.addSource('preview-line-src', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+      map.addSource('picked-point-src', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+
+      map.addLayer({
+        id: 'preview-line-layer',
+        type: 'line',
+        source: 'preview-line-src',
+        paint: {
+          'line-color': TOKENS.color.accent,
+          'line-width': 2.2,
+          'line-dasharray': [2, 2],
+          'line-opacity': 0.85,
+        },
+      });
+
+      map.addLayer({
+        id: 'picked-point-layer',
+        type: 'circle',
+        source: 'picked-point-src',
+        paint: {
+          'circle-radius': 8,
+          'circle-color': '#FFFFFF',
+          'circle-stroke-width': 3,
+          'circle-stroke-color': TOKENS.color.accent,
+        },
       });
 
       // 1. Sub-millisecond Custom WebGL Layer for wide soft corridor heatmap band
@@ -830,6 +979,99 @@ export const MapView = memo(function MapView({
         map.getCanvas().style.cursor = '';
       });
 
+      popup.on('close', () => {
+        const pickedSrc = map.getSource('picked-point-src') as maplibregl.GeoJSONSource | undefined;
+        pickedSrc?.setData({ type: 'FeatureCollection', features: [] });
+      });
+
+      map.on('click', (e) => {
+        const hitLayers = ['checkpoints-layer', 'alt-routes-layer', 'alt-routes-hit-layer', 'endpoints-layer'].filter(
+          (id) => Boolean(map.getLayer(id))
+        );
+        const hits = hitLayers.length > 0 ? map.queryRenderedFeatures(e.point, { layers: hitLayers }) : [];
+        if (hits.length > 0) return;
+
+        const { lat, lng } = e.lngLat;
+        const pickedSrc = map.getSource('picked-point-src') as maplibregl.GeoJSONSource | undefined;
+        pickedSrc?.setData({
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              properties: {},
+              geometry: { type: 'Point', coordinates: [lng, lat] },
+            },
+          ],
+        });
+
+        pickAbortRef.current?.abort();
+        const ac = new AbortController();
+        pickAbortRef.current = ac;
+
+        const coordText = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+        popup
+          .setLngLat([lng, lat])
+          .setHTML(
+            `<div class="map-popup">
+              <div class="popup-head"><strong>Selected Point</strong></div>
+              <div class="popup-eta tabular">${coordText}</div>
+              <div class="popup-reasons">Looking up US location &amp; weather…</div>
+            </div>`
+          )
+          .addTo(map);
+
+        reverseGeocodePoint(lat, lng, ac.signal)
+          .then((info) => {
+            if (ac.signal.aborted) return;
+            const labelSafe = escapeHtml(info.label);
+            const wx = info.current;
+            const windArrowSvg =
+              wx && wx.wind_dir != null
+                ? `<svg width="12" height="12" viewBox="0 0 12 12" style="transform:rotate(${(Math.round(wx.wind_dir) + 180) % 360}deg);vertical-align:-2px;margin-left:3px"><path d="M6 1L9 5H7v6H5V5H3L6 1z" fill="#0F172A"/></svg>`
+                : '';
+            const wxHtml = wx
+              ? `<div class="popup-grid tabular">
+                   <span>Temp: <b>${wx.temp_f != null ? `${Math.round(wx.temp_f)}°F` : '—'}</b></span>
+                   <span>Wind: <b>${wx.wind_mph != null ? `${Math.round(wx.wind_mph)} mph` : '—'}</b>${windArrowSvg}</span>
+                 </div>`
+              : '';
+            const actionHtml = info.in_us
+              ? `<div class="picked-popup-actions">
+                   <button type="button" class="picked-popup-btn" data-role="origin">Set Origin (A)</button>
+                   <button type="button" class="picked-popup-btn" data-role="destination">Set Dest (B)</button>
+                 </div>`
+              : `<div class="popup-reasons">${escapeHtml(info.non_us_message || 'US routes only')}</div>`;
+
+            popup.setHTML(
+              `<div class="map-popup">
+                <div class="popup-head"><strong>${labelSafe}</strong></div>
+                <div class="popup-eta tabular">${lat.toFixed(4)}, ${lng.toFixed(4)}</div>
+                ${wxHtml}
+                ${actionHtml}
+              </div>`
+            );
+
+            const el = popup.getElement();
+            if (el && info.in_us) {
+              el.querySelectorAll<HTMLButtonElement>('.picked-popup-btn').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                  const role = btn.dataset.role === 'destination' ? 'destination' : 'origin';
+                  onPickMapPointRef.current(role, {
+                    label: info.label,
+                    lat: info.lat,
+                    lon: info.lon,
+                    country: 'US',
+                    timezone: info.timezone || undefined,
+                    provider: 'map_pick',
+                  });
+                  popup.remove();
+                });
+              });
+            }
+          })
+          .catch(() => {});
+      });
+
       const cur = latestStateRef.current;
       const geo = latestDataRef.current;
       map.resize();
@@ -872,7 +1114,21 @@ export const MapView = memo(function MapView({
     if (readyRef.current) {
       syncRouteSources(map, analysis, selectedRouteId);
     }
-  }, [analysis, selectedRouteId, syncRouteSources]);
+  }, [analysis, selectedRouteId, originPoint, destPoint, syncRouteSources]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    const isSat = mapStyle === 'satellite';
+    if (map.getLayer('usgs-satellite-layer')) {
+      map.setLayoutProperty('usgs-satellite-layer', 'visibility', isSat ? 'visible' : 'none');
+    }
+    for (const id of BASE_FILL_LAYERS) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', isSat ? 'none' : 'visible');
+      }
+    }
+  }, [mapStyle]);
 
   // 0.15ms WebGL bufferSubData + 2D canvas update on 0-48h slider scrub (ZERO MapLibre tile re-evaluation)
   useEffect(() => {

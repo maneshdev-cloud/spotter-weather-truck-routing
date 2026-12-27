@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Layers, Pause, Play } from 'lucide-react';
 import { TOKENS } from '../tokens';
-import type { AnalyzeResponse } from '../types';
+import type { AnalyzeResponse, MapBaseStyle } from '../types';
 import { formatZoneTime } from '../utils';
 
 interface Props {
@@ -10,6 +10,8 @@ interface Props {
   onChangeHour: (h: number) => void;
   playing: boolean;
   onTogglePlay: () => void;
+  mapStyle: MapBaseStyle;
+  onChangeMapStyle: (style: MapBaseStyle) => void;
   showHeatmap: boolean;
   onToggleHeatmap: () => void;
   showWindArrows: boolean;
@@ -129,6 +131,24 @@ export function HeatmapSlider(props: Props) {
 
       {menuOpen && (
         <div className="dock-menu">
+          <p className="dock-menu-title">Base Map</p>
+          <div className="map-style-switch" role="group" aria-label="Base map style">
+            <button
+              type="button"
+              className={props.mapStyle === 'street' ? 'active' : ''}
+              onClick={() => props.onChangeMapStyle('street')}
+            >
+              Street map
+            </button>
+            <button
+              type="button"
+              className={props.mapStyle === 'satellite' ? 'active' : ''}
+              onClick={() => props.onChangeMapStyle('satellite')}
+            >
+              Satellite
+            </button>
+          </div>
+
           <p className="dock-menu-title">Map Layers</p>
           <label>
             <input type="checkbox" checked={props.showHeatmap} onChange={props.onToggleHeatmap} />
@@ -187,6 +207,7 @@ export function HeatmapSlider(props: Props) {
           <p className="dock-attribution">
             Map: <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> ·{' '}
             <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OSM</a> ·{' '}
+            <a href="https://usgs.gov" target="_blank" rel="noreferrer">USGS Imagery</a> ·{' '}
             Valhalla · <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> ·{' '}
             <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> ·{' '}
             <a href="https://mesonet.agron.iastate.edu/ogc/" target="_blank" rel="noreferrer">IEM NEXRAD</a> ·{' '}

@@ -23,7 +23,7 @@ from routing.adapters import (
     resolve_place,
     search_places,
 )
-from routing.adapters.geocoding_adapter import search_places_with_meta
+from routing.adapters.geocoding_adapter import reverse_place_with_weather, search_places_with_meta
 from routing.adapters.weather_adapter import choose_grid_step, weather_grid_key
 from routing.checkpoints import build_checkpoints, build_colored_segments, simplify_geojson_line
 from routing.risk_engine import (
@@ -57,6 +57,24 @@ class GeocodeView(APIView):
             # Keep search_places reference reachable cleanly
             results = search_places(query, limit=5)
         return Response({"results": results, "non_us_message": non_us_msg})
+
+
+class ReverseGeocodeView(APIView):
+    def get(self, request):
+        try:
+            lat = float(request.query_params.get("lat", ""))
+            lon = float(request.query_params.get("lon", ""))
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "Valid lat and lon query parameters are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            return Response(
+                {"error": "Coordinates out of geographic range."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(reverse_place_with_weather(lat, lon))
 
 
 class AnalyzeRoutesView(APIView):

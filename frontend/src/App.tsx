@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   BookOpen,
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
@@ -22,11 +23,28 @@ const LazyMapView = lazy(() =>
   import('./components/MapView').then((m) => ({ default: m.MapView }))
 );
 
+function formatCompactDepartDisplay(depLocal: string): string {
+  if (!depLocal) return 'Select date';
+  const m = depLocal.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return depLocal;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  if (Number.isNaN(dt.getTime())) return depLocal;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(dt);
+}
+
 function ForecastMapStage({
   analysis,
   selectedRouteId,
   onSelectRoute,
   focusedCheckpoint,
+  originPoint,
+  destPoint,
+  onPickMapPoint,
   mobileVisible,
   resetToken,
 }: {
@@ -34,11 +52,15 @@ function ForecastMapStage({
   selectedRouteId: string;
   onSelectRoute: (id: string) => void;
   focusedCheckpoint: Checkpoint | null;
+  originPoint: { label: string; lat: number; lon: number } | null;
+  destPoint: { label: string; lat: number; lon: number } | null;
+  onPickMapPoint: (role: 'origin' | 'destination', place: PlaceOption) => void;
   mobileVisible: boolean;
   resetToken: number;
 }) {
   const [sliderHour, setSliderHour] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [mapStyle, setMapStyle] = useState<MapBaseStyle>('street');
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [showWindArrows, setShowWindArrows] = useState(true);
   const [showRoutes, setShowRoutes] = useState(true);
@@ -80,12 +102,16 @@ function ForecastMapStage({
             selectedRouteId={selectedRouteId}
             onSelectRoute={onSelectRoute}
             sliderHour={sliderHour}
+            mapStyle={mapStyle}
             showHeatmap={showHeatmap}
             showWindArrows={showWindArrows}
             showRoutes={showRoutes}
             showCheckpoints={showCheckpoints}
             showRadar={showRadar}
             focusedCheckpoint={focusedCheckpoint}
+            originPoint={originPoint}
+            destPoint={destPoint}
+            onPickMapPoint={onPickMapPoint}
           />
         )}
       </Suspense>
@@ -96,6 +122,8 @@ function ForecastMapStage({
         onChangeHour={handleChangeHour}
         playing={playing}
         onTogglePlay={handleTogglePlay}
+        mapStyle={mapStyle}
+        onChangeMapStyle={setMapStyle}
         showHeatmap={showHeatmap}
         onToggleHeatmap={handleToggleHeatmap}
         showWindArrows={showWindArrows}
@@ -111,7 +139,7 @@ function ForecastMapStage({
   );
 }
 import { TOKENS } from './tokens';
-import type { AnalyzeResponse, Checkpoint } from './types';
+import type { AnalyzeResponse, Checkpoint, MapBaseStyle, PlaceOption } from './types';
 import {
   formatDateTimeInputInZone,
   formatPlainRecommendation,
@@ -205,6 +233,24 @@ export function App() {
   const [warmMap, setWarmMap] = useState(false);
 
   const requestIdRef = useRef(0);
+  const departPickerRef = useRef<HTMLInputElement>(null);
+  const handlePickMapPoint = useCallback(
+    (role: 'origin' | 'destination', place: PlaceOption) => {
+      if (role === 'origin') {
+        setOriginText(place.label);
+        setOriginCoords({ lat: place.lat, lon: place.lon });
+        const tz = place.timezone || '';
+        setOriginTz(tz);
+        if (nowRequested && tz) {
+          setDepartureLocal(formatDateTimeInputInZone(new Date(), tz));
+        }
+      } else {
+        setDestText(place.label);
+        setDestCoords({ lat: place.lat, lon: place.lon });
+      }
+    },
+    [nowRequested]
+  );
   const runAnalysisRef = useRef<
     (overrides?: {
       origin?: string;
@@ -610,15 +656,39 @@ export function App() {
                   Now
                 </button>
               </div>
-              <input
-                id="depart-input"
-                type="datetime-local"
-                value={departureLocal}
-                onChange={(e) => {
-                  setNowRequested(false);
-                  setDepartureLocal(e.target.value);
+              <div
+                className={`depart-compact-wrap ${!departureLocal ? 'is-empty' : ''}`}
+                onClick={() => {
+                  const el = departPickerRef.current;
+                  if (!el) return;
+                  if (typeof el.showPicker === 'function') {
+                    try {
+                      el.showPicker();
+                    } catch {
+                      el.focus();
+                    }
+                  } else {
+                    el.focus();
+                    el.click();
+                  }
                 }}
-              />
+              >
+                <span className="depart-display-text tabular">
+                  {formatCompactDepartDisplay(departureLocal)}
+                </span>
+                <Calendar size={13} className="depart-cal-icon" aria-hidden="true" />
+                <input
+                  ref={departPickerRef}
+                  id="depart-input"
+                  type="datetime-local"
+                  value={departureLocal}
+                  aria-label="Departure date and time"
+                  onChange={(e) => {
+                    setNowRequested(false);
+                    setDepartureLocal(e.target.value);
+                  }}
+                />
+              </div>
             </div>
 
             <div className={`param-field ${submittedAttempt && !loadWeight.trim() ? 'field-invalid' : ''}`}>
@@ -730,6 +800,7 @@ export function App() {
         <footer className="sidebar-footer-attr">
           <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> ·{' '}
           <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> ·{' '}
+          <a href="https://usgs.gov" target="_blank" rel="noreferrer">USGS Imagery</a> ·{' '}
           Valhalla · <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Open-Meteo</a> ·{' '}
           <a href="https://www.weather.gov" target="_blank" rel="noreferrer">NOAA NWS</a> ·{' '}
           <a href="https://mesonet.agron.iastate.edu/ogc/" target="_blank" rel="noreferrer">IEM NEXRAD</a> ·{' '}
@@ -742,7 +813,7 @@ export function App() {
           <div className="empty-map-prompt">
             <strong>Ready to analyze a US truck trip</strong>
             <p>
-              Enter an origin, destination, departure time (in origin&apos;s local zone), and load weight—or click any <b>Example</b> trip—to compare 3 routes and 48-hour forecast weather.
+              Enter or click any point on the US map to pick your origin &amp; destination, or tap any <b>Example</b> trip to compare 3 routes and 48h heat &amp; wind.
             </p>
           </div>
         )}
@@ -776,6 +847,9 @@ export function App() {
           selectedRouteId={selectedRouteId}
           onSelectRoute={handleSelectRoute}
           focusedCheckpoint={focusedCheckpoint}
+          originPoint={originCoords ? { label: originText || 'Origin', ...originCoords } : null}
+          destPoint={destCoords ? { label: destText || 'Destination', ...destCoords } : null}
+          onPickMapPoint={handlePickMapPoint}
           mobileVisible={mobileTab === 'map' || warmMap}
           resetToken={analysisSeq}
         />
