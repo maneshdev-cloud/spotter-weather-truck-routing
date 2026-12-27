@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -16,8 +16,100 @@ import {
 import { analyzeRoutes, waitForBackendWakeup } from './api';
 import { HeatmapSlider } from './components/HeatmapSlider';
 import { LocationInput } from './components/LocationInput';
-import { MapView } from './components/MapView';
 import { RouteComparison } from './components/RouteComparison';
+
+const LazyMapView = lazy(() =>
+  import('./components/MapView').then((m) => ({ default: m.MapView }))
+);
+
+function ForecastMapStage({
+  analysis,
+  selectedRouteId,
+  onSelectRoute,
+  focusedCheckpoint,
+  mobileVisible,
+  resetToken,
+}: {
+  analysis: AnalyzeResponse | null;
+  selectedRouteId: string;
+  onSelectRoute: (id: string) => void;
+  focusedCheckpoint: Checkpoint | null;
+  mobileVisible: boolean;
+  resetToken: number;
+}) {
+  const [sliderHour, setSliderHour] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [showHeatmap, setShowHeatmap] = useState(true);
+  const [showWindArrows, setShowWindArrows] = useState(true);
+  const [showRoutes, setShowRoutes] = useState(true);
+  const [showCheckpoints, setShowCheckpoints] = useState(true);
+  const [showRadar, setShowRadar] = useState(false);
+
+  useEffect(() => {
+    setSliderHour(0);
+    setPlaying(false);
+  }, [resetToken]);
+
+  useEffect(() => {
+    if (!playing || !analysis) return;
+    const id = window.setInterval(() => {
+      setSliderHour((prev) => (prev >= 48 ? 0 : prev + 1));
+    }, 320);
+    return () => window.clearInterval(id);
+  }, [playing, analysis]);
+
+  const handleToggleHeatmap = useCallback(() => setShowHeatmap((v) => !v), []);
+  const handleToggleWindArrows = useCallback(() => setShowWindArrows((v) => !v), []);
+  const handleToggleRoutes = useCallback(() => setShowRoutes((v) => !v), []);
+  const handleToggleCheckpoints = useCallback(() => setShowCheckpoints((v) => !v), []);
+  const handleToggleRadar = useCallback(() => setShowRadar((v) => !v), []);
+  const handleTogglePlay = useCallback(() => setPlaying((p) => !p), []);
+  const handleChangeHour = useCallback((h: number) => {
+    setPlaying(false);
+    setSliderHour(h);
+  }, []);
+
+  return (
+    <>
+      <Suspense fallback={<div className="map-canvas" />}>
+        {(mobileVisible ||
+          analysis !== null ||
+          (typeof window !== 'undefined' && window.innerWidth > 900)) && (
+          <LazyMapView
+            analysis={analysis}
+            selectedRouteId={selectedRouteId}
+            onSelectRoute={onSelectRoute}
+            sliderHour={sliderHour}
+            showHeatmap={showHeatmap}
+            showWindArrows={showWindArrows}
+            showRoutes={showRoutes}
+            showCheckpoints={showCheckpoints}
+            showRadar={showRadar}
+            focusedCheckpoint={focusedCheckpoint}
+          />
+        )}
+      </Suspense>
+
+      <HeatmapSlider
+        analysis={analysis}
+        sliderHour={sliderHour}
+        onChangeHour={handleChangeHour}
+        playing={playing}
+        onTogglePlay={handleTogglePlay}
+        showHeatmap={showHeatmap}
+        onToggleHeatmap={handleToggleHeatmap}
+        showWindArrows={showWindArrows}
+        onToggleWindArrows={handleToggleWindArrows}
+        showRoutes={showRoutes}
+        onToggleRoutes={handleToggleRoutes}
+        showCheckpoints={showCheckpoints}
+        onToggleCheckpoints={handleToggleCheckpoints}
+        showRadar={showRadar}
+        onToggleRadar={handleToggleRadar}
+      />
+    </>
+  );
+}
 import { TOKENS } from './tokens';
 import type { AnalyzeResponse, Checkpoint } from './types';
 import {
@@ -109,14 +201,8 @@ export function App() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [mobileTab, setMobileTab] = useState<'routes' | 'map'>('routes');
   const [verdictCollapsed, setVerdictCollapsed] = useState(false);
-
-  const [sliderHour, setSliderHour] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [showHeatmap, setShowHeatmap] = useState(true);
-  const [showWindArrows, setShowWindArrows] = useState(true);
-  const [showRoutes, setShowRoutes] = useState(true);
-  const [showCheckpoints, setShowCheckpoints] = useState(true);
-  const [showRadar, setShowRadar] = useState(false);
+  const [analysisSeq, setAnalysisSeq] = useState(0);
+  const [warmMap, setWarmMap] = useState(false);
 
   const requestIdRef = useRef(0);
   const runAnalysisRef = useRef<
@@ -206,12 +292,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!playing || !analysis) return;
-    const id = window.setInterval(() => {
-      setSliderHour((prev) => (prev >= 48 ? 0 : prev + 1));
-    }, 320);
-    return () => window.clearInterval(id);
-  }, [playing, analysis]);
+    const id = window.setTimeout(() => setWarmMap(true), 2500);
+    return () => window.clearTimeout(id);
+  }, []);
 
   useEffect(() => {
     if (!rulesOpen) return;
@@ -258,7 +341,6 @@ export function App() {
 
     const reqId = ++requestIdRef.current;
     setError(null);
-    setPlaying(false);
     setLoading(true);
     try {
       const oCoords =
@@ -300,7 +382,7 @@ export function App() {
           : data.recommended_route_id || data.routes[0]?.id || '';
       setSelectedRouteId(chosenId);
       setFocusedCheckpoint(null);
-      setSliderHour(0);
+      setAnalysisSeq((s) => s + 1);
 
       syncUrlParams({
         origin: oText,
@@ -368,17 +450,6 @@ export function App() {
     [handleSelectRoute]
   );
 
-  const handleToggleHeatmap = useCallback(() => setShowHeatmap((v) => !v), []);
-  const handleToggleWindArrows = useCallback(() => setShowWindArrows((v) => !v), []);
-  const handleToggleRoutes = useCallback(() => setShowRoutes((v) => !v), []);
-  const handleToggleCheckpoints = useCallback(() => setShowCheckpoints((v) => !v), []);
-  const handleToggleRadar = useCallback(() => setShowRadar((v) => !v), []);
-  const handleTogglePlay = useCallback(() => setPlaying((p) => !p), []);
-  const handleChangeHour = useCallback((h: number) => {
-    setPlaying(false);
-    setSliderHour(h);
-  }, []);
-
   function handleShareTrip() {
     const depToShare = analysis?.departure_utc || departureLocal.trim();
     const sp = new URLSearchParams();
@@ -421,7 +492,7 @@ export function App() {
     : TOKENS.color.accent;
 
   return (
-    <div className="app-shell">
+    <main className="app-shell">
       {loading && <div className="top-progress" aria-hidden="true" />}
 
       <div className="mobile-tabs">
@@ -441,7 +512,7 @@ export function App() {
         </button>
       </div>
 
-      <aside className={`sidebar ${mobileTab === 'map' ? 'mobile-hidden' : ''}`}>
+      <aside className={`sidebar ${mobileTab === 'map' ? 'mobile-hidden' : ''}`} onFocusCapture={() => setWarmMap(true)}>
         <header className="brand-header">
           <div className="brand-title">
             <div className="brand-mark">
@@ -534,12 +605,13 @@ export function App() {
           <div className="composer-params">
             <div className={`param-field ${submittedAttempt && !departureLocal.trim() ? 'field-invalid' : ''}`}>
               <div className="param-label-row">
-                <span>Depart {originTzAbbr ? `(${originTzAbbr})` : '(Origin TZ)'}</span>
+                <label htmlFor="depart-input">Depart {originTzAbbr ? `(${originTzAbbr})` : '(Origin TZ)'}</label>
                 <button type="button" className="now-chip" onClick={handleNowClick}>
                   Now
                 </button>
               </div>
               <input
+                id="depart-input"
                 type="datetime-local"
                 value={departureLocal}
                 onChange={(e) => {
@@ -549,9 +621,10 @@ export function App() {
               />
             </div>
 
-            <label className={`param-field ${submittedAttempt && !loadWeight.trim() ? 'field-invalid' : ''}`}>
-              <span>Load (lb)</span>
+            <div className={`param-field ${submittedAttempt && !loadWeight.trim() ? 'field-invalid' : ''}`}>
+              <label htmlFor="load-input">Load (lb)</label>
               <input
+                id="load-input"
                 type="number"
                 min={0}
                 max={250000}
@@ -560,11 +633,12 @@ export function App() {
                 value={loadWeight}
                 onChange={(e) => setLoadWeight(e.target.value)}
               />
-            </label>
+            </div>
 
-            <label className="param-field">
-              <span>Spacing</span>
+            <div className="param-field">
+              <label htmlFor="spacing-select">Spacing</label>
               <select
+                id="spacing-select"
                 value={spacing}
                 onChange={(e) => setSpacing(Number(e.target.value) as 10 | 25 | 50)}
               >
@@ -572,7 +646,7 @@ export function App() {
                 <option value={25}>25 mi</option>
                 <option value={50}>50 mi</option>
               </select>
-            </label>
+            </div>
           </div>
 
           {overweightWarning && (
@@ -663,7 +737,7 @@ export function App() {
         </footer>
       </aside>
 
-      <main className={`map-pane ${mobileTab === 'routes' ? 'mobile-hidden' : ''}`}>
+      <div className={`map-pane ${mobileTab === 'routes' ? 'mobile-hidden' : ''}`}>
         {!analysis && !loading && !error && (
           <div className="empty-map-prompt">
             <strong>Ready to analyze a US truck trip</strong>
@@ -697,37 +771,15 @@ export function App() {
           </div>
         )}
 
-        <MapView
+        <ForecastMapStage
           analysis={analysis}
           selectedRouteId={selectedRouteId}
           onSelectRoute={handleSelectRoute}
-          sliderHour={sliderHour}
-          showHeatmap={showHeatmap}
-          showWindArrows={showWindArrows}
-          showRoutes={showRoutes}
-          showCheckpoints={showCheckpoints}
-          showRadar={showRadar}
           focusedCheckpoint={focusedCheckpoint}
+          mobileVisible={mobileTab === 'map' || warmMap}
+          resetToken={analysisSeq}
         />
-
-        <HeatmapSlider
-          analysis={analysis}
-          sliderHour={sliderHour}
-          onChangeHour={handleChangeHour}
-          playing={playing}
-          onTogglePlay={handleTogglePlay}
-          showHeatmap={showHeatmap}
-          onToggleHeatmap={handleToggleHeatmap}
-          showWindArrows={showWindArrows}
-          onToggleWindArrows={handleToggleWindArrows}
-          showRoutes={showRoutes}
-          onToggleRoutes={handleToggleRoutes}
-          showCheckpoints={showCheckpoints}
-          onToggleCheckpoints={handleToggleCheckpoints}
-          showRadar={showRadar}
-          onToggleRadar={handleToggleRadar}
-        />
-      </main>
+      </div>
 
       {rulesOpen && (
         <div
@@ -774,7 +826,7 @@ export function App() {
           </div>
         </div>
       )}
-    </div>
+    </main>
   );
 }
 

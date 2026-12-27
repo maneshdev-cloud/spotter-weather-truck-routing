@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { MapPin } from 'lucide-react';
 import { geocodeSearch } from '../api';
 import type { PlaceOption } from '../types';
@@ -20,6 +20,7 @@ export function LocationInput({
   onChangeText,
   onSelectPlace,
 }: Props) {
+  const inputId = useId();
   const [options, setOptions] = useState<PlaceOption[]>([]);
   const [nonUsMsg, setNonUsMsg] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -67,10 +68,11 @@ export function LocationInput({
 
   return (
     <div className={`field ${invalid ? 'field-invalid' : ''}`} ref={boxRef}>
-      <label className="field-label">{label}</label>
+      <label className="field-label" htmlFor={inputId}>{label}</label>
       <div className="input-wrap">
         <MapPin size={15} className="input-icon" />
         <input
+          id={inputId}
           type="text"
           value={value}
           placeholder={placeholder}

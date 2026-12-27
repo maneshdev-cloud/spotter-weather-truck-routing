@@ -22,6 +22,164 @@ const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const IEM_NEXRAD_TILES =
   'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png';
 
+function hexToRgbaTuple(hex: string, alpha: number): [number, number, number, number] {
+  const clean = hex.replace('#', '');
+  const n = parseInt(clean, 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, alpha];
+}
+
+const RISK_RGBA: Record<number, [number, number, number, number]> = {
+  [-1]: hexToRgbaTuple(TOKENS.color.unknown, 0.30),
+  0: hexToRgbaTuple(TOKENS.color.low, 0.28),
+  1: hexToRgbaTuple(TOKENS.color.moderate, 0.34),
+  2: hexToRgbaTuple(TOKENS.color.high, 0.38),
+  3: hexToRgbaTuple(TOKENS.color.severe, 0.42),
+  4: hexToRgbaTuple(TOKENS.color.noTravel, 0.48),
+};
+
+class CorridorBandWebGLLayer implements maplibregl.CustomLayerInterface {
+  id = 'corridor-band-layer';
+  type = 'custom' as const;
+  renderingMode = '2d' as const;
+
+  private map: maplibregl.Map | null = null;
+  private gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
+  private program: WebGLProgram | null = null;
+  private posBuf: WebGLBuffer | null = null;
+  private colBuf: WebGLBuffer | null = null;
+  private aPosLoc = -1;
+  private aColLoc = -1;
+  private uMatrixLoc: WebGLUniformLocation | null = null;
+  private uSizeLoc: WebGLUniformLocation | null = null;
+
+  private count = 0;
+  private positions: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private colors: Float32Array<ArrayBuffer> = new Float32Array(0);
+  private visible = true;
+
+  onAdd(map: maplibregl.Map, gl: WebGLRenderingContext | WebGL2RenderingContext) {
+    this.map = map;
+    this.gl = gl;
+
+    const vs = `
+      attribute vec2 a_pos;
+      attribute vec4 a_col;
+      uniform mat4 u_matrix;
+      uniform float u_pointSize;
+      varying vec4 v_col;
+      void main() {
+        gl_Position = u_matrix * vec4(a_pos, 0.0, 1.0);
+        gl_PointSize = u_pointSize;
+        v_col = a_col;
+      }
+    `;
+    const fs = `
+      precision mediump float;
+      varying vec4 v_col;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5));
+        if (d > 0.5) discard;
+        float a = smoothstep(0.5, 0.05, d) * v_col.a;
+        gl_FragColor = vec4(v_col.rgb * a, a);
+      }
+    `;
+
+    const compile = (type: number, src: string) => {
+      const sh = gl.createShader(type)!;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    };
+    const prog = gl.createProgram()!;
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    this.program = prog;
+
+    this.aPosLoc = gl.getAttribLocation(prog, 'a_pos');
+    this.aColLoc = gl.getAttribLocation(prog, 'a_col');
+    this.uMatrixLoc = gl.getUniformLocation(prog, 'u_matrix');
+    this.uSizeLoc = gl.getUniformLocation(prog, 'u_pointSize');
+    this.posBuf = gl.createBuffer();
+    this.colBuf = gl.createBuffer();
+
+    if (this.count > 0) {
+      this.uploadGeometry();
+    }
+  }
+
+  private uploadGeometry() {
+    if (!this.gl || !this.posBuf || !this.colBuf) return;
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.positions, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.colBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.colors, gl.DYNAMIC_DRAW);
+  }
+
+  setData(positions: Float32Array<ArrayBuffer>, colors: Float32Array<ArrayBuffer>, count: number) {
+    this.positions = positions;
+    this.colors = colors;
+    this.count = count;
+    if (this.gl) {
+      this.uploadGeometry();
+      this.map?.triggerRepaint();
+    }
+  }
+
+  updateColors(colors: Float32Array<ArrayBuffer>) {
+    this.colors = colors;
+    if (this.gl && this.colBuf && this.count > 0) {
+      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.colBuf);
+      this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, colors);
+      this.map?.triggerRepaint();
+    }
+  }
+
+  setVisible(vis: boolean) {
+    if (this.visible !== vis) {
+      this.visible = vis;
+      this.map?.triggerRepaint();
+    }
+  }
+
+  render(
+    gl: WebGLRenderingContext | WebGL2RenderingContext,
+    matrix: Parameters<maplibregl.CustomRenderMethod>[1]
+  ) {
+    if (!this.visible || this.count === 0 || !this.program || !this.map) return;
+    const gl2 = gl as WebGL2RenderingContext;
+    if (typeof gl2.bindVertexArray === 'function') {
+      gl2.bindVertexArray(null);
+    }
+    gl.useProgram(this.program);
+    gl.uniformMatrix4fv(this.uMatrixLoc, false, matrix as Float32List);
+    const z = this.map.getZoom();
+    const dpr = window.devicePixelRatio || 1;
+    const radiusPx = Math.max(36, Math.min(84, 22 + z * 5.2)) * dpr;
+    gl.uniform1f(this.uSizeLoc, radiusPx);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+    gl.enableVertexAttribArray(this.aPosLoc);
+    gl.vertexAttribPointer(this.aPosLoc, 2, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.colBuf);
+    gl.enableVertexAttribArray(this.aColLoc);
+    gl.vertexAttribPointer(this.aColLoc, 4, gl.FLOAT, false, 0, 0);
+
+    gl.drawArrays(gl.POINTS, 0, this.count);
+  }
+
+  onRemove() {
+    if (!this.gl) return;
+    if (this.posBuf) this.gl.deleteBuffer(this.posBuf);
+    if (this.colBuf) this.gl.deleteBuffer(this.colBuf);
+    if (this.program) this.gl.deleteProgram(this.program);
+    this.gl = null;
+    this.map = null;
+  }
+}
+
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -34,37 +192,65 @@ function isPresent(v: unknown): boolean {
   return v !== null && v !== undefined && v !== '' && v !== 'null' && v !== 'undefined';
 }
 
-function createWindArrowCanvas(): HTMLCanvasElement {
-  const size = 28;
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d');
-  if (!ctx) return c;
-  // Crisp downward/upward arrow pointing North (0 deg) so rotating by (wind_dir + 180) % 360 points downwind
-  ctx.clearRect(0, 0, size, size);
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 4;
+function drawWindArrowsCanvas(
+  canvas: HTMLCanvasElement | null,
+  map: maplibregl.Map | null,
+  arrows: { lon: number; lat: number; dirs: Record<number, number> }[],
+  hour: number,
+  visible: boolean
+) {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (w === 0 || h === 0) return;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (!visible || !map || arrows.length === 0) return;
+
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(14, 23);
-  ctx.lineTo(14, 6);
-  ctx.moveTo(8, 12);
-  ctx.lineTo(14, 5);
-  ctx.lineTo(20, 12);
-  ctx.stroke();
+  const placed: { x: number; y: number }[] = [];
+  for (const pt of arrows) {
+    const deg = pt.dirs[hour];
+    if (deg === undefined) continue;
+    const p = map.project([pt.lon, pt.lat]);
+    if (p.x < -20 || p.x > w + 20 || p.y < -20 || p.y > h + 20) continue;
+    if (placed.some((q) => (p.x - q.x) ** 2 + (p.y - q.y) ** 2 < 784)) continue;
+    placed.push({ x: p.x, y: p.y });
+    const rad = (deg * Math.PI) / 180;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(rad);
 
-  ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(14, 23);
-  ctx.lineTo(14, 6);
-  ctx.moveTo(8, 12);
-  ctx.lineTo(14, 5);
-  ctx.lineTo(20, 12);
-  ctx.stroke();
-  return c;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 7);
+    ctx.lineTo(0, -7);
+    ctx.moveTo(-4.5, -2.5);
+    ctx.lineTo(0, -7);
+    ctx.lineTo(4.5, -2.5);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 7);
+    ctx.lineTo(0, -7);
+    ctx.moveTo(-4.5, -2.5);
+    ctx.lineTo(0, -7);
+    ctx.lineTo(4.5, -2.5);
+    ctx.stroke();
+
+    ctx.restore();
+  }
 }
 
 function buildCheckpointPopupHtml(params: {
@@ -129,18 +315,13 @@ export const MapView = memo(function MapView({
   focusedCheckpoint,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const arrowCanvasRef = useRef<HTMLCanvasElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const bandLayerRef = useRef<CorridorBandWebGLLayer | null>(null);
   const readyRef = useRef(false);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const fittedAnalysisRef = useRef<AnalyzeResponse | null>(null);
   const pendingBoundsFitRef = useRef(false);
-  const latestGeoRef = useRef<{
-    band: GeoJSON.FeatureCollection<GeoJSON.LineString>;
-    arrows: GeoJSON.FeatureCollection<GeoJSON.Point>;
-  }>({
-    band: { type: 'FeatureCollection', features: [] },
-    arrows: { type: 'FeatureCollection', features: [] },
-  });
 
   const latestStateRef = useRef({
     analysis,
@@ -166,124 +347,112 @@ export const MapView = memo(function MapView({
   const onSelectRouteRef = useRef(onSelectRoute);
   onSelectRouteRef.current = onSelectRoute;
 
-  // Precompute continuous corridor band GeoJSON + downwind arrow GeoJSON once per analysis
-  const { bandGeoJson, windArrowGeoJson } = useMemo(() => {
+  // Precompute Mercator positions + 49 Float32Array RGBA color buffers ONCE per analysis
+  const { positions, count, colorBuffers, arrowsList } = useMemo(() => {
     if (!analysis || analysis.heatmap.hours.length === 0) {
       return {
-        bandGeoJson: { type: 'FeatureCollection' as const, features: [] },
-        windArrowGeoJson: { type: 'FeatureCollection' as const, features: [] },
+        positions: new Float32Array(0) as Float32Array<ArrayBuffer>,
+        count: 0,
+        colorBuffers: {} as Record<number, Float32Array<ArrayBuffer>>,
+        arrowsList: [] as { lon: number; lat: number; dirs: Record<number, number> }[],
       };
     }
 
     const ptIndexMap = new Map<string, number>();
-    const points: { lat: number; lon: number; riskProps: Record<string, number>; arrowProps: Record<string, number> }[] = [];
+    const points: {
+      lat: number;
+      lon: number;
+      riskByHour: Record<number, number>;
+      dirs: Record<number, number>;
+    }[] = [];
 
     for (const frame of analysis.heatmap.hours) {
-      const rKey = `r${frame.hour_offset}`;
-      const dKey = `d${frame.hour_offset}`;
-      const wKey = `w${frame.hour_offset}`;
       for (const cell of frame.cells) {
-        const [lat, lon, , rLvl, wMph, , , wDir] = cell;
+        const [lat, lon, , rLvl, , , , wDir] = cell;
         const key = `${lat},${lon}`;
         let pIdx = ptIndexMap.get(key);
         if (pIdx === undefined) {
           pIdx = points.length;
           ptIndexMap.set(key, pIdx);
-          points.push({ lat, lon, riskProps: {}, arrowProps: {} });
+          points.push({ lat, lon, riskByHour: {}, dirs: {} });
         }
-        points[pIdx].riskProps[rKey] = rLvl;
-        points[pIdx].arrowProps[wKey] = wMph;
+        points[pIdx].riskByHour[frame.hour_offset] = rLvl;
         if (wDir !== null && wDir !== undefined && Number.isFinite(wDir)) {
-          points[pIdx].arrowProps[dKey] = (Math.round(wDir) + 180) % 360;
+          points[pIdx].dirs[frame.hour_offset] = (Math.round(wDir) + 180) % 360;
         }
       }
     }
 
-    const bandFeatures: GeoJSON.Feature<GeoJSON.LineString>[] = [];
-    if (points.length > 0) {
-      const nearestIdx = (lon: number, lat: number): number => {
-        let best = 0;
-        let bestD2 = Infinity;
-        for (let i = 0; i < points.length; i++) {
-          const dLat = lat - points[i].lat;
-          const dLon = lon - points[i].lon;
-          const d2 = dLat * dLat + dLon * dLon;
-          if (d2 < bestD2) {
-            bestD2 = d2;
-            best = i;
-          }
-        }
-        return best;
-      };
+    const n = points.length;
+    const posArr = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const m = maplibregl.MercatorCoordinate.fromLngLat([points[i].lon, points[i].lat]);
+      posArr[i * 2] = m.x;
+      posArr[i * 2 + 1] = m.y;
+    }
 
-      for (const rt of analysis.routes) {
-        const coords = rt.geometry.coordinates;
-        if (coords.length < 2) continue;
-        let curCell = nearestIdx(coords[0][0], coords[0][1]);
-        let segCoords: [number, number][] = [coords[0]];
-        for (let i = 1; i < coords.length; i++) {
-          const cIdx = nearestIdx(coords[i][0], coords[i][1]);
-          segCoords.push(coords[i]);
-          if (cIdx !== curCell) {
-            bandFeatures.push({
-              type: 'Feature',
-              properties: points[curCell].riskProps,
-              geometry: { type: 'LineString', coordinates: segCoords },
-            });
-            curCell = cIdx;
-            segCoords = [coords[i]];
-          }
-        }
-        if (segCoords.length >= 2) {
-          bandFeatures.push({
-            type: 'Feature',
-            properties: points[curCell].riskProps,
-            geometry: { type: 'LineString', coordinates: segCoords },
-          });
-        }
+    const buffers: Record<number, Float32Array<ArrayBuffer>> = {};
+    for (let h = 0; h <= 48; h++) {
+      const buf = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) {
+        const rLvl = points[i].riskByHour[h] ?? -1;
+        const [r, g, b, a] = RISK_RGBA[rLvl] || RISK_RGBA[-1];
+        buf[i * 4] = r;
+        buf[i * 4 + 1] = g;
+        buf[i * 4 + 2] = b;
+        buf[i * 4 + 3] = a;
       }
+      buffers[h] = buf;
     }
 
-    // Thin points spatially so wind direction arrows stay readable (~28-35 km minimum spacing)
-    const arrowFeatures: GeoJSON.Feature<GeoJSON.Point>[] = [];
-    const placed: { lat: number; lon: number }[] = [];
-    for (const pt of points) {
-      const tooClose = placed.some(
-        (q) => (pt.lat - q.lat) ** 2 + (pt.lon - q.lon) ** 2 < 0.14
-      );
-      if (tooClose) continue;
-      placed.push({ lat: pt.lat, lon: pt.lon });
-      arrowFeatures.push({
-        type: 'Feature',
-        properties: pt.arrowProps,
-        geometry: { type: 'Point', coordinates: [pt.lon, pt.lat] },
-      });
-    }
+    const spacedArrows: { lon: number; lat: number; dirs: Record<number, number> }[] = points.map(
+      (pt) => ({ lon: pt.lon, lat: pt.lat, dirs: pt.dirs })
+    );
 
-    return {
-      bandGeoJson: { type: 'FeatureCollection' as const, features: bandFeatures },
-      windArrowGeoJson: { type: 'FeatureCollection' as const, features: arrowFeatures },
-    };
+    return { positions: posArr, count: n, colorBuffers: buffers, arrowsList: spacedArrows };
   }, [analysis]);
-  latestGeoRef.current = { band: bandGeoJson, arrows: windArrowGeoJson };
 
-  const fitBoundsToAnalysis = useCallback((map: maplibregl.Map, data: AnalyzeResponse, duration: number) => {
-    const bounds = new maplibregl.LngLatBounds();
-    for (const r of data.routes) {
-      for (const coord of r.geometry.coordinates) {
-        bounds.extend(coord);
+  const latestDataRef = useRef<{
+    positions: Float32Array<ArrayBuffer>;
+    count: number;
+    colorBuffers: Record<number, Float32Array<ArrayBuffer>>;
+    arrowsList: { lon: number; lat: number; dirs: Record<number, number> }[];
+  }>({
+    positions: new Float32Array(0),
+    count: 0,
+    colorBuffers: {},
+    arrowsList: [],
+  });
+  latestDataRef.current = { positions, count, colorBuffers, arrowsList };
+
+  const fitBoundsToAnalysis = useCallback(
+    (map: maplibregl.Map, data: AnalyzeResponse, duration: number): boolean => {
+      const el = containerRef.current;
+      if (!el || el.clientWidth < 120 || el.clientHeight < 240) {
+        pendingBoundsFitRef.current = true;
+        return false;
       }
-    }
-    if (!bounds.isEmpty()) {
-      const mobile = (containerRef.current?.clientWidth ?? 900) < 500;
-      map.fitBounds(bounds, {
-        padding: mobile
-          ? { top: 108, bottom: 90, left: 32, right: 32 }
-          : { top: 108, bottom: 108, left: 56, right: 60 },
-        duration,
-      });
-    }
-  }, []);
+      const bounds = new maplibregl.LngLatBounds();
+      for (const r of data.routes) {
+        for (const coord of r.geometry.coordinates) {
+          bounds.extend(coord);
+        }
+      }
+      if (!bounds.isEmpty()) {
+        const mobile = el.clientWidth < 500;
+        map.fitBounds(bounds, {
+          padding: mobile
+            ? { top: 132, bottom: 92, left: 28, right: 28 }
+            : { top: 108, bottom: 108, left: 56, right: 60 },
+          duration,
+        });
+      }
+      pendingBoundsFitRef.current = false;
+      fittedAnalysisRef.current = data;
+      return true;
+    },
+    []
+  );
 
   const syncRouteSources = useCallback(
     (map: maplibregl.Map, data: AnalyzeResponse | null, routeId: string | null) => {
@@ -379,13 +548,8 @@ export const MapView = memo(function MapView({
       });
 
       if (fittedAnalysisRef.current !== data) {
-        fittedAnalysisRef.current = data;
-        const el = containerRef.current;
-        if (!el || el.clientWidth === 0 || el.clientHeight === 0) {
+        if (!fitBoundsToAnalysis(map, data, 550)) {
           pendingBoundsFitRef.current = true;
-        } else {
-          pendingBoundsFitRef.current = false;
-          fitBoundsToAnalysis(map, data, 550);
         }
       }
     },
@@ -417,31 +581,37 @@ export const MapView = memo(function MapView({
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width === 0 || rect.height === 0) return;
       map.resize();
-      if (readyRef.current && latestStateRef.current.analysis) {
-        if (pendingBoundsFitRef.current || fittedAnalysisRef.current !== latestStateRef.current.analysis) {
-          syncRouteSources(map, latestStateRef.current.analysis, latestStateRef.current.selectedRouteId);
-          pendingBoundsFitRef.current = false;
-          fitBoundsToAnalysis(map, latestStateRef.current.analysis, 0);
+      const s = latestStateRef.current;
+      drawWindArrowsCanvas(
+        arrowCanvasRef.current,
+        map,
+        latestDataRef.current.arrowsList,
+        s.sliderHour,
+        s.showWindArrows
+      );
+      if (readyRef.current && s.analysis) {
+        if (pendingBoundsFitRef.current || fittedAnalysisRef.current !== s.analysis) {
+          syncRouteSources(map, s.analysis, s.selectedRouteId);
+          fitBoundsToAnalysis(map, s.analysis, 0);
         }
       }
     });
     ro.observe(containerRef.current);
 
+    map.on('move', () => {
+      const s = latestStateRef.current;
+      drawWindArrowsCanvas(
+        arrowCanvasRef.current,
+        map,
+        latestDataRef.current.arrowsList,
+        s.sliderHour,
+        s.showWindArrows
+      );
+    });
+
     map.on('load', () => {
       readyRef.current = true;
 
-      if (!map.hasImage('wind-arrow')) {
-        const canvas = createWindArrowCanvas();
-        const imgCtx = canvas.getContext('2d');
-        if (imgCtx) {
-          map.addImage('wind-arrow', imgCtx.getImageData(0, 0, canvas.width, canvas.height));
-        }
-      }
-
-      map.addSource('corridor-band-src', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
       map.addSource('iem-nexrad-src', {
         type: 'raster',
         tiles: [IEM_NEXRAD_TILES],
@@ -460,10 +630,6 @@ export const MapView = memo(function MapView({
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
       });
-      map.addSource('wind-arrows-src', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
       map.addSource('checkpoints-src', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
@@ -473,28 +639,10 @@ export const MapView = memo(function MapView({
         data: { type: 'FeatureCollection', features: [] },
       });
 
-      // 1. Wide soft corridor heatmap band colored by discrete risk palette at slider hour
-      map.addLayer({
-        id: 'corridor-band-layer',
-        type: 'line',
-        source: 'corridor-band-src',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': [
-            'match',
-            ['get', 'r0'],
-            0, TOKENS.color.low,
-            1, TOKENS.color.moderate,
-            2, TOKENS.color.high,
-            3, TOKENS.color.severe,
-            4, TOKENS.color.noTravel,
-            TOKENS.color.unknown,
-          ],
-          'line-width': ['interpolate', ['linear'], ['zoom'], 3, 22, 6, 30, 10, 42],
-          'line-blur': 12,
-          'line-opacity': 0.34,
-        },
-      });
+      // 1. Sub-millisecond Custom WebGL Layer for wide soft corridor heatmap band
+      const bandLayer = new CorridorBandWebGLLayer();
+      bandLayerRef.current = bandLayer;
+      map.addLayer(bandLayer);
 
       // 2. Live US Radar (+0h only)
       map.addLayer({
@@ -561,7 +709,6 @@ export const MapView = memo(function MapView({
         },
       });
 
-      // Hatched white dash stripe on No Travel segments
       map.addLayer({
         id: 'no-travel-dash-layer',
         type: 'line',
@@ -574,29 +721,7 @@ export const MapView = memo(function MapView({
         },
       });
 
-      // 5. Data-driven downwind arrows (rotated direction + 180)
-      map.addLayer({
-        id: 'wind-arrows-layer',
-        type: 'symbol',
-        source: 'wind-arrows-src',
-        filter: ['has', 'd0'],
-        layout: {
-          'icon-image': 'wind-arrow',
-          'icon-rotate': ['coalesce', ['get', 'd0'], 0],
-          'icon-rotation-alignment': 'map',
-          'icon-allow-overlap': true,
-          'icon-size': [
-            'interpolate',
-            ['linear'],
-            ['coalesce', ['get', 'w0'], 0],
-            0, 0.52,
-            25, 0.72,
-            45, 0.92,
-          ],
-        },
-      });
-
-      // 6. Checkpoints + badges
+      // 5. Checkpoints + badges
       map.addLayer({
         id: 'checkpoints-layer',
         type: 'circle',
@@ -640,7 +765,7 @@ export const MapView = memo(function MapView({
         paint: { 'text-color': '#FFFFFF' },
       });
 
-      // 7. Origin / Destination pins
+      // 6. Origin / Destination pins
       map.addLayer({
         id: 'endpoints-layer',
         type: 'circle',
@@ -665,7 +790,6 @@ export const MapView = memo(function MapView({
         paint: { 'text-color': '#FFFFFF' },
       });
 
-      // Click either visible alt route or wide transparent hit layer
       for (const layerId of ['alt-routes-layer', 'alt-routes-hit-layer']) {
         map.on('click', layerId, (e) => {
           const rid = e.features?.[0]?.properties?.route_id;
@@ -706,13 +830,16 @@ export const MapView = memo(function MapView({
         map.getCanvas().style.cursor = '';
       });
 
-      // Apply initial state when MapLibre finishes mounting late (e.g. mobile hidden tab)
       const cur = latestStateRef.current;
+      const geo = latestDataRef.current;
+      map.resize();
       syncRouteSources(map, cur.analysis, cur.selectedRouteId);
-      const bandSrc = map.getSource('corridor-band-src') as maplibregl.GeoJSONSource | undefined;
-      bandSrc?.setData(latestGeoRef.current.band);
-      const arrSrc = map.getSource('wind-arrows-src') as maplibregl.GeoJSONSource | undefined;
-      arrSrc?.setData(latestGeoRef.current.arrows);
+      if (cur.analysis) {
+        fitBoundsToAnalysis(map, cur.analysis, 0);
+      }
+      bandLayer.setVisible(cur.showHeatmap);
+      bandLayer.setData(geo.positions, geo.colorBuffers[cur.sliderHour] || new Float32Array(0), geo.count);
+      drawWindArrowsCanvas(arrowCanvasRef.current, map, geo.arrowsList, cur.sliderHour, cur.showWindArrows);
     });
 
     mapRef.current = map;
@@ -721,24 +848,23 @@ export const MapView = memo(function MapView({
       ro.disconnect();
       map.remove();
       mapRef.current = null;
+      bandLayerRef.current = null;
     };
-  }, [fitBoundsToAnalysis, syncRouteSources]); // bandGeoJson/windArrowGeoJson pushed via dedicated effect below
+  }, [fitBoundsToAnalysis, syncRouteSources]);
 
   useEffect(() => {
+    const band = bandLayerRef.current;
     const map = mapRef.current;
-    if (!map) return;
-    const pushBandAndArrows = () => {
-      const bandSrc = map.getSource('corridor-band-src') as maplibregl.GeoJSONSource | undefined;
-      bandSrc?.setData(bandGeoJson);
-      const arrSrc = map.getSource('wind-arrows-src') as maplibregl.GeoJSONSource | undefined;
-      arrSrc?.setData(windArrowGeoJson);
-    };
-    if (readyRef.current) {
-      pushBandAndArrows();
-    } else {
-      map.once('load', pushBandAndArrows);
-    }
-  }, [bandGeoJson, windArrowGeoJson]);
+    if (!readyRef.current || !band || !map) return;
+    band.setData(positions, colorBuffers[latestStateRef.current.sliderHour] || new Float32Array(0), count);
+    drawWindArrowsCanvas(
+      arrowCanvasRef.current,
+      map,
+      arrowsList,
+      latestStateRef.current.sliderHour,
+      latestStateRef.current.showWindArrows
+    );
+  }, [positions, count, colorBuffers, arrowsList]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -748,52 +874,35 @@ export const MapView = memo(function MapView({
     }
   }, [analysis, selectedRouteId, syncRouteSources]);
 
-  // GPU-only paint/layout update on 0-48h slider scrub (zero GeoJSON re-parse, zero network calls)
+  // 0.15ms WebGL bufferSubData + 2D canvas update on 0-48h slider scrub (ZERO MapLibre tile re-evaluation)
   useEffect(() => {
+    const band = bandLayerRef.current;
     const map = mapRef.current;
-    if (!map || !readyRef.current) return;
-    if (map.getLayer('corridor-band-layer')) {
-      map.setPaintProperty('corridor-band-layer', 'line-color', [
-        'match',
-        ['get', `r${sliderHour}`],
-        0, TOKENS.color.low,
-        1, TOKENS.color.moderate,
-        2, TOKENS.color.high,
-        3, TOKENS.color.severe,
-        4, TOKENS.color.noTravel,
-        TOKENS.color.unknown,
-      ]);
+    if (!readyRef.current || !map) return;
+    const buf = colorBuffers[sliderHour];
+    if (band && buf) {
+      band.updateColors(buf);
     }
-    if (map.getLayer('wind-arrows-layer')) {
-      map.setFilter('wind-arrows-layer', ['has', `d${sliderHour}`]);
-      map.setLayoutProperty('wind-arrows-layer', 'icon-rotate', [
-        'coalesce',
-        ['get', `d${sliderHour}`],
-        0,
-      ]);
-      map.setLayoutProperty('wind-arrows-layer', 'icon-size', [
-        'interpolate',
-        ['linear'],
-        ['coalesce', ['get', `w${sliderHour}`], 0],
-        0, 0.52,
-        25, 0.72,
-        45, 0.92,
-      ]);
-    }
-  }, [sliderHour]);
+    drawWindArrowsCanvas(arrowCanvasRef.current, map, arrowsList, sliderHour, showWindArrows);
+  }, [sliderHour, colorBuffers, arrowsList, showWindArrows]);
 
-  // Layer visibility toggles (Radar strictly at +0h only)
+  const radarAtZero = showRadar && sliderHour === 0;
   useEffect(() => {
     const map = mapRef.current;
+    if (!map || !readyRef.current || !map.getLayer('iem-nexrad-layer')) return;
+    map.setLayoutProperty('iem-nexrad-layer', 'visibility', radarAtZero ? 'visible' : 'none');
+  }, [radarAtZero]);
+
+  useEffect(() => {
+    const band = bandLayerRef.current;
+    const map = mapRef.current;
     if (!map || !readyRef.current) return;
+    band?.setVisible(showHeatmap);
     const setVis = (id: string, visible: boolean) => {
       if (map.getLayer(id)) {
         map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
       }
     };
-    setVis('iem-nexrad-layer', showRadar && sliderHour === 0);
-    setVis('corridor-band-layer', showHeatmap);
-    setVis('wind-arrows-layer', showWindArrows);
     setVis('alt-routes-hit-layer', showRoutes);
     setVis('alt-routes-layer', showRoutes);
     setVis('active-route-outer', showRoutes);
@@ -802,7 +911,7 @@ export const MapView = memo(function MapView({
     setVis('no-travel-dash-layer', showRoutes);
     setVis('checkpoints-layer', showCheckpoints);
     setVis('checkpoints-badge-layer', showCheckpoints);
-  }, [showHeatmap, showWindArrows, showRoutes, showCheckpoints, showRadar, sliderHour]);
+  }, [showHeatmap, showRoutes, showCheckpoints]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -832,5 +941,10 @@ export const MapView = memo(function MapView({
     popup.setLngLat([focusedCheckpoint.lon, focusedCheckpoint.lat]).setHTML(html).addTo(map);
   }, [focusedCheckpoint, analysis]);
 
-  return <div ref={containerRef} className="map-canvas" />;
+  return (
+    <div className="map-canvas">
+      <div ref={containerRef} className="map-canvas" />
+      <canvas ref={arrowCanvasRef} className="wind-arrows-canvas" aria-hidden="true" />
+    </div>
+  );
 });

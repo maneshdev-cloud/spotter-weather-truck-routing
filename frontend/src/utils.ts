@@ -28,6 +28,24 @@ export function formatDuration(minutes: number): string {
   return hrs > 0 ? `${hrs}h ${String(mins).padStart(2, '0')}m` : `${mins}m`;
 }
 
+const _FMT_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedZoneFmt(tz: string, includeDate: boolean): Intl.DateTimeFormat {
+  const key = `${tz}|${includeDate ? 1 : 0}`;
+  let fmt = _FMT_CACHE.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      ...(includeDate ? { month: 'short', day: 'numeric' } : {}),
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+    _FMT_CACHE.set(key, fmt);
+  }
+  return fmt;
+}
+
 export function formatZoneTime(
   isoUtc: string,
   ianaTz?: string,
@@ -37,21 +55,9 @@ export function formatZoneTime(
   if (Number.isNaN(d.getTime())) return isoUtc;
   const tz = ianaTz || 'America/New_York';
   try {
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      ...(includeDate ? { month: 'short', day: 'numeric' } : {}),
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZoneName: 'short',
-    }).format(d);
+    return getCachedZoneFmt(tz, includeDate).format(d);
   } catch {
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York',
-      ...(includeDate ? { month: 'short', day: 'numeric' } : {}),
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZoneName: 'short',
-    }).format(d);
+    return getCachedZoneFmt('America/New_York', includeDate).format(d);
   }
 }
 
